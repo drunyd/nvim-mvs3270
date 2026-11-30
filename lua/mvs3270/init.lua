@@ -37,6 +37,25 @@ function M.setup(opts)
   if not M.config.pass then M.config.pass = vim.env.MVS_PASS end
   M.reload_project()      -- project file overrides setup() for the keys it sets
   sync_cli()
+  -- follow the buffer/cwd, so :MvsConfig is right in any project (and after :cd)
+  local grp = vim.api.nvim_create_augroup("mvs3270_project", { clear = true })
+  vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged", "BufWinEnter" }, {
+    group = grp,
+    callback = function()
+      M.maybe_reload()
+      sync_cli()
+    end,
+  })
+  -- saving a .mvs3270 applies it immediately
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = grp,
+    pattern = { ".mvs3270", ".mvs3270rc", "*/.mvs3270", "*/.mvs3270rc" },
+    callback = function()
+      M.reload_project()
+      sync_cli()
+      M.notify(("configuration reloaded from %s"):format(M.project.path or "defaults"))
+    end,
+  })
   return M
 end
 
@@ -45,6 +64,7 @@ function M.show_config()
   local rows = {
     ("cli        : %s"):format(M.config.cli or "-"),
     ("project    : %s"):format(M.project.path or "(none found)"),
+    ("looked from: %s"):format(M.project.from or project_start()),
     ("backend    : %s"):format(M.config.backend or "scriptport"),
     ("host       : %s:%s (http %s)"):format(M.config.host, M.config.port, M.config.http),
     ("user       : %s"):format(M.config.user),
@@ -77,12 +97,26 @@ local function as_bool(v)
   return not (v == "false" or v == "0" or v == "no" or v == "off")
 end
 
+--- Where to start looking for `.mvs3270`: the directory of the current buffer if it
+--- is a real file, otherwise the working directory. This is what makes `:MvsConfig`
+--- work when you are editing a file in a project from a different cwd.
+local function project_start()
+  local name = vim.api.nvim_buf_get_name(0)
+  if name ~= "" and name:sub(1, 7) ~= "mvs://" and vim.fn.filereadable(name) == 1 then
+    local dir = vim.fn.fnamemodify(name, ":p:h")
+    if vim.fn.isdirectory(dir) == 1 then return dir end
+  end
+  return vim.fn.getcwd()
+end
+M.project_start = project_start
+
 --- (Re)load `.mvs3270` from the current directory upwards. Values in the project
 --- file override setup() options for the keys it defines.
 function M.reload_project()
-  local values, path = project.load(vim.fn.getcwd())
-  M.project = { path = path, values = values }
-  M._loaded_cwd = vim.fn.getcwd()
+  local start = project_start()
+  local values, path = project.load(start)
+  M.project = { path = path, values = values, from = start }
+  M._loaded_cwd = start
   if not values then return false end
   for _, k in ipairs(PROJECT_KEYS) do
     local v = values[k]
@@ -120,7 +154,7 @@ M.sync_cli = sync_cli
 
 --- Reload the project file if the cwd changed since the last load.
 function M.maybe_reload()
-  if M._loaded_cwd ~= vim.fn.getcwd() then
+  if M._loaded_cwd ~= project_start() then
     M.reload_project()
     sync_cli()
   end

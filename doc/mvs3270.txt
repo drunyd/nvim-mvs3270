@@ -20,9 +20,12 @@ SETUP                                                         *mvs3270-setup*
 
 PROJECT FILE                                                *mvs3270-project*
 
-A `.mvs3270` file in a project folder is found by walking up from the working
-directory (nearest wins).  Simple `key = value`, `#` comments.
+A `.mvs3270` file in a project folder is found by walking up from the current
+buffer's directory (falling back to the working directory), nearest wins.
+Saving the file re-reads it.  Simple `key = value`, `#` comments.
 
+    mode      = worker          " or attach: borrow an emulator session
+    attach_port = 4000          " with mode=attach
     backend   = scriptport      " only c3270/s3270 today
     host      = 192.168.1.142
     port      = 3270

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- `.mvs3270` is now discovered from the **current buffer's directory**, not only from the working
+  directory — editing a file in a project while Neovim was started elsewhere now picks up that
+  project's config (`:MvsConfig` prints where it looked).
+- Saving a `.mvs3270` re-reads it immediately (no `:MvsReload` needed).
+- `:MvsConfig` gained a `looked from:` line and shows the session mode/port.
+
 ## 0.2.1
 
 - `userid IN USE` is now diagnosed: if the host log shows an unfinished session the message points at

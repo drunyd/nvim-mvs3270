@@ -69,9 +69,10 @@ require("mvs3270").setup({
 
 ## Project configuration — `.mvs3270`
 
-Put a `.mvs3270` file in a project folder; the plugin walks up from the working directory (like
-`.editorconfig`) and applies the nearest one, so each project can point at a different machine and
-account without touching your Neovim config.
+Put a `.mvs3270` file in a project folder; the plugin walks up from **the current buffer's directory**
+(or the working directory when the buffer is not a file) and applies the nearest one, so each project
+can point at a different machine and account without touching your Neovim config. Saving the file
+applies it immediately; `:MvsConfig` shows which file was used and from where it looked.
 
 ```ini
 backend   = scriptport      # only c3270/s3270 today; pcomm planned
