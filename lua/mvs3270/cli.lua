@@ -15,6 +15,7 @@ function M.run(args, opts, cb)
   local want_json = opts.json ~= false
   local cmd = { cfg.cli }
   if want_json then table.insert(cmd, "--json") end
+  if cfg.attach then table.insert(cmd, "--attach"); table.insert(cmd, tostring(cfg.attach)) end
   vim.list_extend(cmd, args)
 
   local env = {

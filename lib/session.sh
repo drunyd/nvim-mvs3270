@@ -25,11 +25,16 @@ MVS_USER=${MVS_USER:-HERC01}
 MVS_PASS=${MVS_PASS:-}
 MVS_SP=${MVS_SP:-0}          # 0 = pick a free port
 MVS_MODEL=${MVS_MODEL:-4}
+# Attach mode: drive an existing emulator's script port instead of logging on
+# ourselves. Needed when the MVS userid may only have one TSO session at a time
+# (TK4- / MVS allow one session per userid): the plugin borrows your c3270 session.
+MVS_ATTACH=${MVS_ATTACH:-}
 
 _mvs_pid=""
 _mvs_port=""
 _mvs_started=0
 _mvs_logged_on=0
+_mvs_attached=0
 
 # ---------------------------------------------------------------- diagnostics
 # Every failed run leaves a self-contained report here: the command, the error text,
@@ -125,6 +130,18 @@ _unlock() { act 'Wait(30,Unlock)'; }
 
 # ---------------------------------------------------------------- emulator
 session_start() {
+  if [ -n "$MVS_ATTACH" ]; then
+    _mvs_port=$MVS_ATTACH
+    export X3270PORT=$_mvs_port
+    _mvs_attached=1
+    local i=0
+    while [ $i -lt 40 ]; do
+      [ -n "$(scrn 2>/dev/null | tr -d ' \n')" ] && { _mvs_started=1; return 0; }
+      sleep 0.05; i=$((i + 1))
+    done
+    echo "cannot talk to the emulator's script port $MVS_ATTACH (is it running with -scriptport?)" >&2
+    return 4
+  fi
   command -v s3270 >/dev/null 2>&1 || { echo "s3270 not found in PATH" >&2; return 4; }
   if [ "$MVS_SP" = 0 ]; then
     _mvs_port=$(( 4100 + (RANDOM % 700) ))
@@ -146,11 +163,18 @@ session_start() {
 
 session_stop() {
   [ "$_mvs_started" = 1 ] || return 0
+  if [ "$_mvs_attached" = 1 ]; then
+    # never quit someone else's emulator
+    unset X3270PORT
+    _mvs_started=0
+    return 0
+  fi
   x3270if Quit >/dev/null 2>&1 || true
   [ -n "$_mvs_pid" ] && { sleep 0.1; kill "$_mvs_pid" 2>/dev/null; }
   [ -n "${MVS_OUT:-}" ] && rm -f "$MVS_OUT" "$MVS_OUT.f" 2>/dev/null
   _mvs_started=0
 _mvs_logged_on=0
+_mvs_attached=0
   return 0
 }
 
@@ -200,6 +224,20 @@ _login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
 mvs_login() {
   [ "$_mvs_started" = 1 ] && return 0
   session_start || return 4
+  if [ "$_mvs_attached" = 1 ]; then
+    # borrowed session: do not log on, just find TSO READY
+    local i
+    for i in 1 2 3; do
+      scrn | grep -qi "READY" && { _mvs_logged_on=1; return 0; }
+      act 'PF(3)'; sleep 0.3
+    done
+    mvs_ready
+    if scrn | grep -qi "READY"; then
+      _mvs_logged_on=1; return 0
+    fi
+    MVS_LAST_ERROR="attached session is not at TSO READY - log on (and reach READY) in that emulator first"
+    _login_bail 4 || return $?
+  fi
   _mvs_started=1
   MVS_LAST_ERROR=""
   local rc
@@ -278,6 +316,12 @@ _verify_logoff_log() { # poll the host log, up to ~6 s
 
 mvs_logoff() {
   [ "$_mvs_started" = 1 ] || return 0
+  if [ "$_mvs_attached" = 1 ]; then
+    # leave the borrowed session logged on and tidy: a fresh READY prompt
+    mvs_ready
+    _vlog "attached session left logged on (by design)"
+    return 0
+  fi
   # nothing was established (failed logon): there is no session to end, and no
   # LOGGED OFF line will ever appear - don't pretend to verify one.
   if [ "${_mvs_logged_on:-0}" != 1 ]; then

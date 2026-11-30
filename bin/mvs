@@ -43,6 +43,8 @@ options:
   --model N         3270 model 2|3|4|5    (env MVS_MODEL, default 4)
   --scriptport N    force a script port   (env MVS_SP)
   --config FILE     read key=value settings from FILE (see docs/CLI.md)
+  --attach PORT     drive an existing emulator script port instead of logging on
+                    (one TSO session per userid: borrow your c3270 session)
   --verbose         progress on stderr
   --quiet           no progress on stderr
 exit: 0 ok | 1 error | 2 usage | 3 auth/in-use | 4 host unreachable | 5 transfer failed |
@@ -79,6 +81,7 @@ norm_ds() { # accept NAME or NAME(MEMBER); prints the host form to pass to IND$F
 }
 
 need_pass() {
+  [ -n "${MVS_ATTACH:-}" ] && return 0     # borrowed session: no credentials needed
   if [ -z "$MVS_PASS" ]; then
     if [ -t 0 ]; then
       printf 'TSO password for %s: ' "$MVS_USER" >&2
@@ -426,6 +429,7 @@ while [ $# -gt 0 ]; do
     --model) MVS_MODEL="$2"; shift ;;
     --scriptport) MVS_SP="$2"; shift ;;
     --config) CONFIG_FILE="$2"; shift ;;
+    --attach) MVS_ATTACH="$2"; shift ;;
     --verbose) MVS_VERBOSE=1 ;;
     --quiet) MVS_QUIET=1 ;;
     -*) echo "unknown option $1" >&2; usage; exit 2 ;;
@@ -454,6 +458,8 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       pass_env) eval "MVS_PASS=\${$val:-}" ;;
       pass_cmd) MVS_PASS=$(sh -c "$val" 2>/dev/null | head -1) ;;
       model) MVS_MODEL="$val" ;;
+      mode) [ "$val" = attach ] && MVS_ATTACH="${MVS_ATTACH:-0}" ;;
+      attach_port) MVS_ATTACH="$val" ;;
       backend) : ;;   # only the emulator backend exists today
     esac
   done < "$CONFIG_FILE"

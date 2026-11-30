@@ -36,6 +36,7 @@ metadata.
 | `MVS_VERBOSE` | `--verbose` | `0` | progress on stderr |
 | `MVS_QUIET` | `--quiet` | `0` | silence progress |
 | `MVS_PAGE_DELAY` | — | unset | optional extra settle time after paging |
+| `MVS_ATTACH` | `--attach` | — | script port of an existing emulator session to borrow |
 
 `--config FILE` reads the same `key = value` file the plugin uses (`.mvs3270`): `host`, `port`,
 `http`, `user`, `pass`, `pass_env`, `pass_cmd`, `model`, `backend` (parsed, only `scriptport`
@@ -43,6 +44,20 @@ exists today). Values override the environment.
 
 Exit codes: `0` ok · `1` error · `2` usage · `3` auth or userid-in-use · `4` host unreachable ·
 `5` transfer failed · `6` conflict (host copy changed since the client read it).
+
+### 2.1 Attach mode
+
+`--attach PORT` (or `MVS_ATTACH=PORT`) drives an **existing** emulator session instead of logging on:
+
+- the CLI connects to that script port; it never starts, quits or logs off anything
+- it navigates your session to TSO READY (up to three `PF(3)` if you are inside an application,
+  then `Clear` + `Enter`), and fails with exit 4 if READY cannot be reached
+- no credentials are read or used
+- the session is left logged on, at a fresh READY prompt
+
+Why it exists: MVS permits only one TSO session per userid, so a second logon for the plugin is
+impossible if you already have a session open. Autostarting/cron use is unaffected — worker mode is
+still the default.
 
 ## 3. Commands
 

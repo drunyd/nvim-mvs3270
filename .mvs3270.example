@@ -3,12 +3,18 @@
 # Keys not set here fall back to require("mvs3270").setup({...}) and defaults.
 
 backend   = scriptport      # only the c3270/s3270 backend exists today; pcomm is planned
+mode      = worker          # worker = own session, attach = borrow an emulator session
 host      = 192.168.1.142
 port      = 3270
 http      = 8038            # Hercules HTTP console (console commands, job messages)
 model     = 4               # 3270 model: 2=80x24, 3=80x32, 4=80x43, 5=132x27
 user      = HERC01
 mask      = HERC01.*.JCL    # default for :MvsList
+
+# Attach mode instead of logging on (needed when the userid already has a session;
+# MVS allows one TSO session per userid). Then no credentials are used at all:
+#   mode        = attach
+#   attach_port = 4000        # c3270 -scriptport 4000 192.168.1.142 3270
 
 # Credentials: use exactly one of the three.
 pass      = secret          # simplest; keep this file out of git (it is gitignored)

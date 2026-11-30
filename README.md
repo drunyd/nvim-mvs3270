@@ -75,6 +75,7 @@ account without touching your Neovim config.
 
 ```ini
 backend   = scriptport      # only c3270/s3270 today; pcomm planned
+mode      = worker          # or: attach  (borrow your own c3270 session, see below)
 host      = 192.168.1.142
 port      = 3270
 http      = 8038
@@ -93,6 +94,35 @@ Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
 If you want the file in the repository, use `pass_env` or `pass_cmd` and keep the secret elsewhere.
 
 `:MvsConfig` shows the effective values and which file supplied them; `:MvsReload` re-reads it.
+
+## Two session modes — one TSO session per userid
+
+MVS allows **one TSO session per userid**. So if you keep your own `c3270` session logged on as
+`HERC01`, the plugin cannot log on as `HERC01` at the same time (and repeated attempts will lock the
+userid with `IKJ605I TOO MANY ATTEMPTS`). Two ways to live with that:
+
+**worker (default)** — the plugin owns its own short-lived session per operation. Use this when you
+are not logged on interactively, or when you have a second userid for the plugin.
+
+**attach** — the plugin borrows *your* logged-on session instead of logging on:
+
+```sh
+c3270 -scriptport 4000 192.168.1.142 3270      # start your session with a script port
+```
+
+```ini
+# .mvs3270
+mode = attach
+attach_port = 4000
+```
+
+- no credentials anywhere, no second logon, no `IN USE`
+- operations happen **inside your session**, so the screen jumps while the plugin types TSO
+  commands (listings, transfers) — that is expected
+- the plugin never logs off and never quits your emulator; it leaves a fresh `READY` when done
+- if your session is inside an application, the plugin presses `PF3` until it reaches READY
+
+Attach mode is also simply fast: `list` ≈ 0.8 s, `read` ≈ 0.6 s, because there is no logon at all.
 
 ## Commands
 

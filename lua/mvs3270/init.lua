@@ -19,6 +19,8 @@ M.config = {
   two_phase = true,           -- upload to a temp member, verify, then rotate/rename
   backup = true,              -- keep a local copy of the host version before overwriting
   mask = nil,                 -- default mask for :MvsList (e.g. "HERC01.*.JCL")
+  mode = "worker",            -- "worker" (own session) or "attach" (borrow an emulator)
+  attach_port = nil,          -- script port of the emulator to borrow, e.g. 4000
   notifier = nil,             -- fun(msg, level)
 }
 
@@ -46,7 +48,11 @@ function M.show_config()
     ("backend    : %s"):format(M.config.backend or "scriptport"),
     ("host       : %s:%s (http %s)"):format(M.config.host, M.config.port, M.config.http),
     ("user       : %s"):format(M.config.user),
-    ("password   : %s"):format(M.config.pass and "set" or "will prompt"),
+    ("mode       : %s%s"):format(M.config.mode or "worker",
+      (M.config.mode == "attach") and (" (port " .. tostring(M.config.attach_port) .. ")") or ""),
+    ("password   : %s"):format(
+      (M.config.mode == "attach") and "n/a (borrowing a session)"
+      or (M.config.pass and "set" or "will prompt")),
     ("model      : %s"):format(M.config.model),
     ("mask       : %s"):format(M.config.mask or ("%s.*"):format(M.config.user)),
     ("two_phase  : %s"):format(tostring(M.config.two_phase)),
@@ -62,7 +68,7 @@ M.project = { path = nil, values = nil }
 
 local PROJECT_KEYS = {
   "backend", "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
-  "two_phase", "backup", "mask", "cli", "page_delay",
+  "two_phase", "backup", "mask", "cli", "page_delay", "mode", "attach_port",
 }
 
 local function as_bool(v)
@@ -83,7 +89,7 @@ function M.reload_project()
     if v ~= nil then
       if k == "two_phase" or k == "backup" then
         M.config[k] = as_bool(v)
-      elseif k == "port" or k == "http" or k == "model" then
+      elseif k == "port" or k == "http" or k == "model" or k == "attach_port" then
         M.config[k] = tonumber(v) or M.config[k]
       elseif k == "page_delay" then
         M.config[k] = tonumber(v)
@@ -107,6 +113,7 @@ sync_cli = function()
     model = M.config.model,
     http = M.config.http,
     page_delay = M.config.page_delay,
+    attach = (M.config.mode == "attach") and M.config.attach_port or nil,
   })
 end
 M.sync_cli = sync_cli
@@ -127,8 +134,9 @@ M.notify = notify
 
 --- Ask for the TSO password once, then remember it for the Neovim session.
 local function ensure_pass()
-  if M.config.pass and M.config.pass ~= "" then return true end
   M.maybe_reload()
+  if M.config.mode == "attach" then return true end   -- no credentials needed
+  if M.config.pass and M.config.pass ~= "" then return true end
   local ok, val = pcall(vim.fn.inputsecret, ("TSO password for %s: "):format(M.config.user))
   if not ok or val == nil or val == "" then
     notify("no password supplied", vim.log.levels.ERROR)

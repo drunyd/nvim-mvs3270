@@ -117,9 +117,11 @@ Spawn `s3270`, log on, do one thing, exit.
 - Cons: ~3–6 s per op (connect + logon + menu navigation), wasteful for a file-write loop.
 - Good for: fallback when B is unavailable (no device, credentials not stored) and for CI tests.
 
-**Decision:** implement B as default with C as automatic fallback (`session.mode = "worker" |
-"ephemeral" | "attach"`), and design the bootstrap as a reusable "get to READY" routine that all
-three use.
+**Decision:** B (worker) is the default and **A (attach) is implemented** (`mode = attach`): it is
+the only way to work when the userid may hold just one TSO session and you want to keep your own
+emulator open. In attach mode the CLI never logs on, never logs off and never quits the emulator; it
+only navigates the borrowed session to READY and runs the operation there. Attach is also the fastest
+path (~0.8 s for a listing) because there is no session lifecycle at all.
 
 ---
 

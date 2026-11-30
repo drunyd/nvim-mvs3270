@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- **Attach mode** (`mode = attach`, `attach_port`, `--attach PORT`): borrow an existing
+  `c3270 -scriptport` session instead of logging on. Needed because MVS allows one TSO session per
+  userid, so the plugin cannot log on while you are logged on interactively. No credentials are
+  used; the session is never logged off or quit, and operations run inside your screen.
+  Measured with attach: `list` ≈ 0.8 s, `read` ≈ 0.6 s.
+- `test/attach.sh` + `test/attach.lua` cover the borrowed-session path.
+
 ## 0.1.3
 
 - Recognise `INPUT NOT RECOGNIZED` as a wedged terminal and say what to do about it.
