@@ -209,8 +209,26 @@ _host_log_has() { # _host_log_has <ere>
     | tr -d '\000' | grep -aqE "$1"
 }
 
+# Is the userid logged on right now, or is the session stranded (no active terminal)?
+_user_session_active() {
+  curl -s --max-time 6 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
+       "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null | tr -d '\000' \
+    | awk -v u="$MVS_USER" '
+        index($0, "IEF125I " u) { on = 1 }
+        index($0, "IEF126I " u) { on = 0 }
+        END { exit(on ? 0 : 1) }'
+}
+
 _login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
   # the screen is not always conclusive; the console log usually is
+  case "$MVS_LAST_ERROR" in
+    *"IN USE"*)
+      if _user_session_active; then
+        MVS_LAST_ERROR="userid $MVS_USER already has a TSO session (logged on in another terminal?) - use attach mode (mode = attach, attach_port = ...) or log off that session"
+      else
+        MVS_LAST_ERROR="userid $MVS_USER is IN USE but no session looks active - stranded; clear it with 'P TSO' + 'S TSO' on the console"
+      fi ;;
+  esac
   if _host_log_has "IKJ605I.*$MVS_USER|TOO MANY ATTEMPTS.*$MVS_USER"; then
     MVS_LAST_ERROR="$MVS_LAST_ERROR (host log: IKJ605I TOO MANY ATTEMPTS - wait, or clear TSO with 'P TSO' + 'S TSO')"
   elif _host_log_has "IKT108I.*WAITING FOR RECONNECT"; then

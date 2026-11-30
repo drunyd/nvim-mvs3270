@@ -164,7 +164,7 @@ userid becomes unusable until it is cleared. The panels to abort on:
 | screen contains | meaning | exit |
 |---|---|---|
 | `PASSWORD NOT AUTHORIZED`, `NOT AUTHORIZED TO USE TSO` | wrong password / RAKF denies | 3 |
-| `IN USE`, `IKJ606I` | stranded session for that userid | 3 |
+| `IN USE`, `IKJ606I` | userid already has a session: either you are logged on elsewhere (use attach mode) or it is stranded (`P TSO` + `S TSO`) | 3 |
 | `TOO MANY ATTEMPTS`, `IKJ605I` | userid locked by repeated attempts | 3 |
 | `LOGON REJECTED`, `IKJ56425I` | logon refused | 3 |
 | `ENTER LOGON OR LOGOFF` | TSO dropped back to the prompt | 3 |

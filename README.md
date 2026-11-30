@@ -170,6 +170,10 @@ log off, and no "may still be logged on" warning is issued.
 
 ### Recovering a wedged userid (no IPL needed)
 
+`userid IN USE` now distinguishes the two causes: if the host log shows a session that was never
+logged off, the message says so — *"already has a TSO session (logged on in another terminal?) - use
+attach mode or log off that session"*; otherwise it says the session is stranded and how to clear it.
+
 If you see `userid IN USE`, `TOO MANY ATTEMPTS`, `IKT108I WAITING FOR RECONNECT` or a terminal that
 answers `INPUT NOT RECOGNIZED`, the TSO subtask is holding a session. Clear it from the MVS console
 (the Hercules HTTP console on port 8038 takes `/`-prefixed MVS commands):

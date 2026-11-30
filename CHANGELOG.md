@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- `userid IN USE` is now diagnosed: if the host log shows an unfinished session the message points at
+  attach mode ("logged on in another terminal?"); if no session looks active it reports a stranded
+  session and the `P TSO` + `S TSO` recovery.
+
 ## 0.2.0
 
 - **Attach mode** (`mode = attach`, `attach_port`, `--attach PORT`): borrow an existing
