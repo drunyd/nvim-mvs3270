@@ -138,6 +138,23 @@ userid (`IKJ605I … TOO MANY ATTEMPTS`).
 If a logon did *not* happen, the plugin still disconnects, but skips `LOGOFF` — there is nothing to
 log off, and no "may still be logged on" warning is issued.
 
+### Recovering a wedged userid (no IPL needed)
+
+If you see `userid IN USE`, `TOO MANY ATTEMPTS`, `IKT108I WAITING FOR RECONNECT` or a terminal that
+answers `INPUT NOT RECOGNIZED`, the TSO subtask is holding a session. Clear it from the MVS console
+(the Hercules HTTP console on port 8038 takes `/`-prefixed MVS commands):
+
+```sh
+curl -s -X POST --data-urlencode 'command=/p tso' http://HOST:8038/cgi-bin/tasks/syslog
+# wait for "ENDED", then
+curl -s -X POST --data-urlencode 'command=/s tso' http://HOST:8038/cgi-bin/tasks/syslog
+```
+
+TCAS re-initialises, every TSO session and attempt counter is dropped, and the userid is usable
+again in a few seconds. `P TSO` may ask `IKT012D ... SPECIFY 'U' OR 'DUMP'`; reply with
+`/r 00,u`. This is a TSO restart, not a system restart: JES2, VTAM and running batch jobs are
+untouched.
+
 ## Diagnostics
 
 Every failed operation writes `~/.cache/mvs3270/last.log`: the command, the error, a snapshot of the

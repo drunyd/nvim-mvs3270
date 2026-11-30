@@ -298,3 +298,22 @@ Member-name constraints that forced those names: 1–8 characters, **no dots**.
 So masks like `HERC01.CMD*` or `HERC01.*.J*` cannot be given to TSO. The CLI lists everything under
 the literal prefix (`LISTC LEVEL`) and filters locally with a glob — which also gives `*` the more
 useful "any run of characters, dots included" meaning.
+
+## Clearing a wedged TSO userid without an IPL (found the hard way)
+
+Symptoms: `IKJ606I ... IN USE`, `IKJ605I TSOLOGON TERMINATED. TOO MANY ATTEMPTS`, `IKT108I ...
+WAITING FOR RECONNECT`, and a terminal that answers `INPUT NOT RECOGNIZED` instead of showing the
+logon panel.
+
+Recovery from the MVS console (the 8038 channel takes `/`-prefixed commands):
+
+```
+/p tso        -> "IKT012D TCAS TERMINATION IN PROGRESS - SPECIFY 'U' OR 'DUMP'" (reply /r 00,u)
+/s tso        -> "IKT007I TCAS ACCEPTING LOGONS", "IKT005I TCAS IS INITIALIZED"
+```
+
+That drops every TSO session and resets the attempt counters; no IPL, no JES2/VTAM impact. Verified:
+after `P TSO` + `S TSO`, a logon that had been failing with `IKJ605I` succeeded in ~1 s.
+
+Also: the Hercules syslog CGI returns only the last ~22 lines by default. Post `msgcount=400` to see
+more — that is how the CLI now checks for logon failures.

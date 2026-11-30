@@ -157,6 +157,14 @@ userid becomes unusable until it is cleared. The panels to abort on:
 If logon never succeeded, the CLI still disconnects but **skips** `LOGOFF` and its verification —
 there is no session to end and no `IEF126I` line will ever appear.
 
+When the screen is inconclusive (e.g. `INPUT NOT RECOGNIZED`) the CLI also greps the host console log
+for `IKJ605I … TOO MANY ATTEMPTS` / `IKT108I … WAITING FOR RECONNECT` and appends the finding plus
+the recovery hint. The log is fetched with `msgcount=400` because the syslog page otherwise returns
+only the last ~22 lines.
+
+Recovery without an IPL: issue `/p tso` and `/s tso` on the MVS console (restarts the TSO subtask,
+dropping every TSO session and attempt counter).
+
 Note: the TSO Applications panel **pre-fills `Option ===> 1`**; pressing Enter on it launches RFE.
 Detect the panel by its title and never press Enter there.
 

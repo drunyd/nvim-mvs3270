@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3
+
+- Recognise `INPUT NOT RECOGNIZED` as a wedged terminal and say what to do about it.
+- On logon failure, consult the host console log (`msgcount=400`; the page shows only ~22 lines by
+  default) for `IKJ605I TOO MANY ATTEMPTS` / `IKT108I WAITING FOR RECONNECT` and append the finding.
+- Logoff verification also reads the console log with `msgcount=400`, so a busy system no longer
+  pushes the `IEF126I` line out of the window.
+- README: recovering a wedged userid with `P TSO` + `S TSO` instead of an IPL.
+
 ## 0.1.2
 
 - Logon failures are detected instead of retried: wrong password, `userid IN USE`,

@@ -171,11 +171,27 @@ _login_fatal() {
       MVS_LAST_ERROR="logon rejected for $MVS_USER"; return 3 ;;
     *"ENTER LOGON OR LOGOFF"*)
       MVS_LAST_ERROR="TSO dropped back to the logon prompt - logon failed"; return 3 ;;
+    *"INPUT NOT RECOGNIZED"*)
+      MVS_LAST_ERROR="terminal is not accepting logon input (INPUT NOT RECOGNIZED) - a stranded TSO session probably holds the device; clear it with the console commands 'P TSO' then 'S TSO', or IPL"; return 3 ;;
   esac
   return 0
 }
 
+# The syslog page shows only the last ~22 lines by default; the form field
+# "msgcount" asks for more, which is what makes this check reliable.
+_host_log_has() { # _host_log_has <ere>
+  curl -s --max-time 6 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
+       "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
+    | tr -d '\000' | grep -aqE "$1"
+}
+
 _login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
+  # the screen is not always conclusive; the console log usually is
+  if _host_log_has "IKJ605I.*$MVS_USER|TOO MANY ATTEMPTS.*$MVS_USER"; then
+    MVS_LAST_ERROR="$MVS_LAST_ERROR (host log: IKJ605I TOO MANY ATTEMPTS - wait, or clear TSO with 'P TSO' + 'S TSO')"
+  elif _host_log_has "IKT108I.*WAITING FOR RECONNECT"; then
+    MVS_LAST_ERROR="$MVS_LAST_ERROR (host log: IKT108I waiting for reconnect - stranded session; clear it with 'P TSO' + 'S TSO' on the console, or IPL)"
+  fi
   echo "$MVS_LAST_ERROR" >&2
   mvs_diag "logon failed: $MVS_LAST_ERROR"
   return "$1"
@@ -244,7 +260,8 @@ _mvs_login_ts=""
 _verify_logoff_log() { # poll the host log, up to ~6 s
   local i=0 ts="${_mvs_login_ts:-00.00.00}"
   while [ "$i" -lt 24 ]; do
-    if curl -s --max-time 5 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?ts=$$-$i" 2>/dev/null \
+    if curl -s --max-time 5 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
+         "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
          | tr -d '\000' \
          | awk -v u="$MVS_USER" -v ts="$ts" '
              match($0, /[0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]/) {
