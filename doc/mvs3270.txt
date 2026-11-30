@@ -1,0 +1,69 @@
+*mvs3270.txt*  Edit MVS/TK4- datasets through a 3270 emulator
+
+==============================================================================
+INTRODUCTION                                                    *mvs3270*
+
+Browse, open, edit and write back MVS datasets (PDS members) using the
+IND$FILE transfer implemented by an s3270-family emulator.  All host work is
+delegated to the `bin/mvs` CLI; see docs/CLI.md for the wire behaviour.
+
+SETUP                                                         *mvs3270-setup*
+
+>lua
+  require("mvs3270").setup({
+    host = "192.168.1.142",   -- Hercules host
+    user = "HERC01",          -- TSO userid
+    -- pass = "...",          -- prompted once per session if omitted
+    model = 4,                -- 3270 model
+  })
+<
+
+PROJECT FILE                                                *mvs3270-project*
+
+A `.mvs3270` file in a project folder is found by walking up from the working
+directory (nearest wins).  Simple `key = value`, `#` comments.
+
+    backend   = scriptport      " only c3270/s3270 today
+    host      = 192.168.1.142
+    port      = 3270
+    http      = 8038
+    model     = 4
+    user      = HERC01
+    mask      = HERC01.*.JCL    " default for :MvsList
+    pass      = secret          " or pass_env / pass_cmd
+    two_phase = true
+    backup    = true
+
+Precedence: defaults < setup() < `.mvs3270`.  `.mvs3270` may hold the password,
+so it is gitignored by default; prefer |mvs3270-pass_env| (pass_env) or a
+command (pass_cmd) when the file is versioned.
+
+                                                    *mvs3270-masks*
+Masks: `*` matches any run of characters (dots included), `%` and `?` match one
+character.  The mask must start with a literal qualifier: `HERC01.*.JCL`,
+`HERC01.T*`, `HERC01.*.AS?`.
+
+                                                       *mvs3270-safety*
+:w is hash-guarded (b:mvs.sha), two-phase (temp member, verify, rotate, RENAME)
+and keeps a backup under ~/.cache/mvs3270/backups/.  A conflict is refused;
+use :MvsWrite! to force, :MvsDiff to inspect.
+
+COMMANDS                                                   *mvs3270-commands*
+
+:MvsList [prefix]      dataset -> member pickers, opens the member
+:MvsEdit DS(MEMBER)    open a member in a buffer (mvs://DS(MEMBER))
+:MvsWrite              upload the current member buffer (:w does the same)
+:MvsInfo DS            show RECFM/LRECL/BLKSIZE/DSORG/volume
+:MvsDelete DS(MEMBER)  delete a member
+:MvsTso {cmd}          run a TSO command, show output
+:MvsSubmit [file]      submit JCL through the 3505 card reader
+:MvsConsole {cmd}      MVS console command via the Hercules HTTP console
+:MvsHealth             connection/logon check
+:MvsDiff               diff the buffer against the host copy
+:MvsMessages           diagnostics of the last operation + host console tail
+:MvsConfig             effective configuration and the project file used
+:MvsReload             re-read .mvs3270
+
+The password is asked for once per Neovim session and kept in memory.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

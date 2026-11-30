@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+# mvs3270 session primitives - the sequences proven in m0/spike.sh.
+# Sourced by bin/mvs. All host I/O is serialised: one action at a time.
+#
+# Design rules (each one was learned the hard way, see ../m0/NOTES.md):
+#   1. The session is ALWAYS logged off, on every exit path, or the userid is stranded
+#      in IKT108I "WAITING FOR RECONNECT" and only an IPL clears it.
+#   2. READY is forced with Clear + Enter. Clear alone leaves an unformatted screen
+#      (Transfer then fails with "input field too small") and Home() lands in a short
+#      field. Never Home() before a Transfer.
+#   3. Transfer() option names are case-sensitive and any option=value containing
+#      parentheses must be quoted as a whole: "HostFile='DS(MEM)'".
+#      The host dataset also needs TSO quoting inside.
+#   4. Paged listings end with a "***" marker and no READY; each Enter() pages.
+#   5. Before LOGOFF send Attn (PA1) to abort a pending IND$FILE.
+#
+# Performance: there are NO fixed sleeps on the fast path. Every wait is either the
+# emulator's own Wait(n,Unlock) or a 50 ms screen poll, which took one full operation
+# from ~23 s to ~2 s (see ../m0/NOTES.md cost breakdown).
+
+MVS_HOST=${MVS_HOST:-192.168.1.142}
+MVS_PORT=${MVS_PORT:-3270}
+MVS_HTTP=${MVS_HTTP:-8038}
+MVS_USER=${MVS_USER:-HERC01}
+MVS_PASS=${MVS_PASS:-}
+MVS_SP=${MVS_SP:-0}          # 0 = pick a free port
+MVS_MODEL=${MVS_MODEL:-4}
+
+_mvs_pid=""
+_mvs_port=""
+_mvs_started=0
+
+# ---------------------------------------------------------------- diagnostics
+# Every failed run leaves a self-contained report here: the command, the error text,
+# the final screen (so you can see where an upload/download stopped) and the last
+# console messages from the host.
+MVS_CACHE=${MVS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mvs3270}
+MVS_LOG=$MVS_CACHE/last.log
+MVS_LOG_PREV=$MVS_CACHE/last.log.prev
+mkdir -p "$MVS_CACHE" 2>/dev/null
+
+_log_file_init() { # _log_file_init <argv...>
+  mkdir -p "$MVS_CACHE" 2>/dev/null
+  # rotate: "mvs log" must show the *previous* run, not its own header
+  [ -s "$MVS_LOG" ] && cp -f "$MVS_LOG" "$MVS_LOG_PREV" 2>/dev/null
+  {
+    echo "=== mvs3270 $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+    echo "host   : $MVS_HOST:$MVS_PORT (http $MVS_HTTP)"
+    echo "user   : $MVS_USER"
+    echo "command: $*"
+    echo
+  } > "$MVS_LOG" 2>/dev/null
+}
+
+_log_add() { [ -f "$MVS_LOG" ] && printf '%s\n' "$*" >> "$MVS_LOG" 2>/dev/null; return 0; }
+
+_log_screen() { # snapshot the terminal - shows exactly where a transfer died
+  [ "$_mvs_started" = 1 ] || return 0
+  local s; s=$(scrn 2>/dev/null)
+  [ -n "$s" ] || return 0
+  {
+    echo "--- screen ---"
+    printf '%s\n' "$s" | grep -vE '^ *$'
+  } >> "$MVS_LOG" 2>/dev/null
+}
+
+_log_host_messages() { # last console messages, for "why did it fail on the host"
+  {
+    echo "--- host console (last 25) ---"
+    curl -s --max-time 6 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?ts=$$" 2>/dev/null \
+      | tr -d '\000' | sed -e 's/<[^>]*>//g' \
+      | grep -aE '(HH[CF]|IEE|IEA|IEF|IEC|IST|IKJ|IKT|IRA|IAT|\$HASP)' \
+      | grep -av '^HHC00008I' | tail -25
+  } >> "$MVS_LOG" 2>/dev/null
+}
+
+mvs_diag() { # mvs_diag <message> - record an error and context
+  _log_add "ERROR: $*"
+  [ -n "${MVS_LAST_ERROR:-}" ] && _log_add "emulator: $MVS_LAST_ERROR"
+  _log_screen
+  _log_host_messages
+}
+
+_log()  { [ "${MVS_QUIET:-0}" = 1 ] || printf '%s\n' "$*" >&2; }
+_vlog() { [ "${MVS_VERBOSE:-0}" = 1 ] && printf '[mvs] %s\n' "$*" >&2 || true; }
+
+# ---------------------------------------------------------------- low level
+act() { # act <action-string>; keeps the emulator's error text in MVS_LAST_ERROR
+  local out
+  if ! out=$(x3270if "$1" 2>&1); then
+    _vlog "action failed: $1 ${out:+-> $out}"
+    [ -n "${MVS_LAST_ERROR:-}" ] || MVS_LAST_ERROR="$out"
+    return 1
+  fi
+  return 0
+}
+
+scrn() { x3270if ascii 2>/dev/null; }
+
+# Poll the screen for a regex. No fixed sleeps.
+_wait_pat() { # _wait_pat <ere> [timeout_ms]
+  local pat="$1" ms="${2:-5000}" i=0 lim=$(( ${2:-5000} / 50 ))
+  while [ "$i" -lt "$lim" ]; do
+    scrn | grep -qE "$pat" && return 0
+    sleep 0.05; i=$((i + 1))
+  done
+  return 1
+}
+
+# Wait until the screen changes from its current content (used for paging).
+_wait_change() { # _wait_change [timeout_ms]
+  local before after i=0 lim=$(( ${1:-8000} / 50 ))
+  before=$(scrn | md5sum)
+  while [ "$i" -lt "$lim" ]; do
+    after=$(scrn | md5sum)
+    [ "$after" != "$before" ] && { sleep 0.05; return 0; }
+    sleep 0.05; i=$((i + 1))
+  done
+  return 1
+}
+
+# Wait for the host to release the keyboard (IND$FILE-safe, no screen matching).
+_unlock() { act 'Wait(30,Unlock)'; }
+
+# ---------------------------------------------------------------- emulator
+session_start() {
+  command -v s3270 >/dev/null 2>&1 || { echo "s3270 not found in PATH" >&2; return 4; }
+  if [ "$MVS_SP" = 0 ]; then
+    _mvs_port=$(( 4100 + (RANDOM % 700) ))
+  else
+    _mvs_port=$MVS_SP
+  fi
+  s3270 -scriptport "$_mvs_port" -model "$MVS_MODEL" "$MVS_HOST" "$MVS_PORT" \
+        >"/tmp/mvs3270.$_mvs_port.log" 2>&1 &
+  _mvs_pid=$!
+  export X3270PORT=$_mvs_port
+  local i=0
+  while [ $i -lt 80 ]; do
+    [ -n "$(scrn 2>/dev/null | tr -d ' \n')" ] && return 0
+    sleep 0.05; i=$((i + 1))
+  done
+  echo "no response from $MVS_HOST:$MVS_PORT" >&2
+  return 4
+}
+
+session_stop() {
+  [ "$_mvs_started" = 1 ] || return 0
+  x3270if Quit >/dev/null 2>&1 || true
+  [ -n "$_mvs_pid" ] && { sleep 0.1; kill "$_mvs_pid" 2>/dev/null; }
+  [ -n "${MVS_OUT:-}" ] && rm -f "$MVS_OUT" "$MVS_OUT.f" 2>/dev/null
+  _mvs_started=0
+  return 0
+}
+
+# ---------------------------------------------------------------- logon/logoff
+mvs_login() {
+  [ "$_mvs_started" = 1 ] && return 0
+  session_start || return 4
+  _mvs_started=1
+
+  act Clear
+  _wait_pat "IKJ56700A|Logon|ENTER USERID" 5000 || true
+  act "String(\"$MVS_USER\")"; act Enter
+  _wait_pat "PASSWORD|TSO Applications|LOGON REJECTED" 8000 || true
+
+  if scrn | grep -q "PASSWORD"; then
+    act "String(\"$MVS_PASS\")"; act Enter
+    # after the password the host shows the welcome banner, which matches none of the
+    # interesting patterns -- settle briefly instead of waiting for them
+    _wait_pat "Welcome|BROADCAST|IKJ|TSO Applications|NOT AUTHORIZED|IN USE" 3000 || true
+  fi
+
+  if scrn | grep -qiE "PASSWORD NOT AUTHORIZED|NOT AUTHORIZED"; then
+    echo "authentication failed for $MVS_USER" >&2; return 3
+  fi
+  if scrn | grep -qi "IN USE"; then
+    echo "userid $MVS_USER is IN USE (stranded session - needs an IPL)" >&2; return 3
+  fi
+
+  # Welcome banner / fortune cookie / broadcast panels: Enter through them.
+  # The TSO Applications panel pre-fills Option=1, so never Enter once it is on screen.
+  local i=0
+  while [ "$i" -lt 25 ]; do
+    scrn | grep -q "TSO Applications" && break
+    act Enter
+    sleep 0.25
+    i=$((i + 1))
+  done
+  if ! scrn | grep -q "TSO Applications"; then
+    echo "did not reach the TSO Applications menu" >&2; return 4
+  fi
+
+  _mvs_login_ts=$(date +%H.%M.%S)
+  act 'PF(3)'
+  if ! _wait_pat "READY" 5000; then
+    act 'PF(3)'
+    _wait_pat "READY" 5000 || { echo "did not reach TSO READY" >&2; return 4; }
+  fi
+  return 0
+}
+
+# The syslog page is a rolling window (old lines scroll out), so counting lines is
+# unreliable. Instead require a LOGGED OFF line whose time is >= the time of our logon.
+_mvs_login_ts=""
+
+_verify_logoff_log() { # poll the host log, up to ~6 s
+  local i=0 ts="${_mvs_login_ts:-00.00.00}"
+  while [ "$i" -lt 24 ]; do
+    if curl -s --max-time 5 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?ts=$$-$i" 2>/dev/null \
+         | tr -d '\000' \
+         | awk -v u="$MVS_USER" -v ts="$ts" '
+             match($0, /[0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]/) {
+               t = substr($0, RSTART, RLENGTH)
+               if (index($0, "IEF126I " u) && t >= ts) { found = 1 }
+             }
+             END { exit(found ? 0 : 1) }'; then
+      return 0
+    fi
+    sleep 0.25; i=$((i + 1))
+  done
+  return 1
+}
+
+mvs_logoff() {
+  [ "$_mvs_started" = 1 ] || return 0
+  local ok=0
+
+  act Attn                     # abort a pending IND$FILE, if any
+  act Clear; sleep 0.1
+  act "String(\"LOGOFF\")"
+  act Enter
+
+  # The host log is authoritative and fast (usually one or two polls); the screen
+  # signal is only a fallback, because after LOGOFF it may sit blank for a while.
+  sleep 0.3
+  if _verify_logoff_log; then ok=1
+  elif _wait_pat "IKJ56700A|ENTER USERID|Hercules Version" 2000; then ok=1
+  fi
+
+  if [ "$ok" = 0 ]; then
+    act Clear; sleep 0.1; act "String(\"LOGOFF\")"; act Enter
+    sleep 0.3
+    if _verify_logoff_log; then ok=1
+    elif _wait_pat "IKJ56700A|ENTER USERID|Hercules Version" 2000; then ok=1
+    fi
+  fi
+
+  if [ "$ok" = 1 ]; then _vlog "logoff confirmed"
+  else echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- TSO
+mvs_ready() { # force a freshly painted READY prompt with a real input field
+  act Clear; sleep 0.1
+  act Enter
+  _wait_pat "READY" 5000 || true
+}
+
+_page_loop() { # collects paged output; writes to $1, echoes the page count
+  local outfile="$1" page=0 out marker
+  : > "$outfile"
+  while [ "$page" -lt 60 ]; do
+    page=$((page + 1))
+    out=$(scrn | sed -e 's/[[:space:]]*$//')
+    marker=$(printf '%s\n' "$out" | grep -cE '^ *\*\*\* *$')
+    printf '%s\n' "$out" \
+      | grep -vE '^ *$|^ *READY *$|^ *\*\*\* *$' >> "$outfile"
+    [ "$marker" -eq 0 ] && break
+    act Enter
+    _unlock || _wait_pat "\*\*\*|READY" 10000 || true
+    _wait_pat "\*\*\*|READY" 10000 || true
+    [ -n "${MVS_PAGE_DELAY:-}" ] && sleep "$MVS_PAGE_DELAY"
+  done
+  echo "$page"
+}
+
+# NOTE: never run mvs_tso inside $(...) -- the session must live in the main shell,
+# otherwise the logon happens in a subshell and the parent's cleanup cannot log off.
+MVS_OUT=""
+mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
+  mvs_login || return $?
+  mvs_ready
+  act "String(\"$1\")"
+  act Enter
+  _unlock || _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
+  _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
+  MVS_OUT=$(mktemp)
+  local pages
+  pages=$(_page_loop "$MVS_OUT")
+  grep -vF "$1" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
+  _vlog "tso: $pages page(s)"
+  return 0
+}
+
+# Run a TSO command and fail if the host printed an error for it.
+mvs_tso_ok() {
+  mvs_tso "$1" || return 1
+  if grep -qiE "ALREADY EXISTS|NOT FOUND|INVALID|COMMAND NOT|NOT AUTHORIZED|FAILED|IKJ5[0-9]+I .*(ERROR|NOT)" "$MVS_OUT" 2>/dev/null; then
+    MVS_LAST_ERROR=$(grep -iE "ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED|FAILED" "$MVS_OUT" | head -1)
+    return 1
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- transfers
+xfer_get() { # xfer_get <DS(MEM)> <localfile>
+  local host="$1" local="$2"
+  mvs_ready
+  rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
+  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"
+}
+
+xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]
+  local host="$1" local="$2" extra="${3:-}"
+  mvs_ready
+  act "Transfer(Direction=send,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace${extra:+,$extra})"
+}
+
+# ---------------------------------------------------------------- console (8038)
+mvs_console() { # MVS console command; "/" prefix = guest OS, no prefix = Hercules
+  curl -s --max-time 15 -X POST --data-urlencode "command=$1" \
+       "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
+    | tr -d '\000' | sed -e 's/<[^>]*>//g' \
+    | grep -aE '(HH[CF]|IEE|IEA|IEF|IEC|IST|IKJ|IKT|IRA|IAT|\$HASP)' \
+    | grep -av '^HHC00008I'
+}
+
+# ---------------------------------------------------------------- card reader
+mvs_submit() { # mvs_submit <jcl-file> - no TSO session needed
+  local deck="$1"
+  [ -r "$deck" ] || { echo "cannot read $deck" >&2; return 2; }
+  { cat "$deck"; printf '/*EOF\n'; } > "/dev/tcp/$MVS_HOST/3505" 2>/dev/null \
+    || { echo "card reader on $MVS_HOST:3505 not reachable" >&2; return 4; }
+  echo "submitted $(basename "$deck") to $MVS_HOST:3505" >&2
+}

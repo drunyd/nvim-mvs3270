@@ -1,0 +1,43 @@
+        OWNER-IDENT-------(NULL)     CREATION----------13.316                   
+        RELEASE----------------2     EXPIRATION--------00.000                   
+      VOLUMES                                                                   
+        VOLSER------------PUB002     DEVTYPE------X'3010200E'     FSEQN---------
+---------0                                                                      
+      ASSOCIATIONS--------(NULL)                                                
+ NONVSAM ------- HERC01.TEST.LOADLIB                                            
+      IN-CAT --- SYS1.UCAT.TSO                                                  
+      HISTORY                                                                   
+        OWNER-IDENT-------(NULL)     CREATION----------13.316                   
+        RELEASE----------------2     EXPIRATION--------00.000                   
+      VOLUMES                                                                   
+        VOLSER------------PUB010     DEVTYPE------X'3050200B'     FSEQN---------
+---------0                                                                      
+      ASSOCIATIONS--------(NULL)                                                
+ READY                                                                          
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                

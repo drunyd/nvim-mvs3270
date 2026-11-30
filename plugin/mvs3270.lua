@@ -1,0 +1,86 @@
+-- Command surface. Works with or without setup(); setup() only overrides defaults.
+local function m() return require("mvs3270") end
+
+local function ensure_setup()
+  if not m().config.cli then m().setup({}) end
+  return m()
+end
+
+vim.api.nvim_create_user_command("MvsConfig", function()
+  ensure_setup().show_config()
+end, { desc = "Show the effective mvs3270 configuration and project file" })
+
+vim.api.nvim_create_user_command("MvsReload", function()
+  local m = ensure_setup()
+  m.reload_project()
+  m.sync_cli()
+  m.notify(("reloaded %s"):format(m.project.path or "(no project file)"))
+end, { desc = "Re-read .mvs3270 and reconnect settings" })
+
+vim.api.nvim_create_user_command("MvsHealth", function()
+  ensure_setup().health(function(res, err)
+    if not res then return m().notify("health: " .. tostring(err), vim.log.levels.ERROR) end
+    m().notify(("%s@%s:%s model %s: %s (%dms)"):format(
+      res.user, res.host, res.port, res.model, res.status, res.ms))
+  end)
+end, { desc = "Check the MVS connection/logon" })
+
+vim.api.nvim_create_user_command("MvsList", function(opts)
+  ensure_setup().pick_and_edit(opts.args ~= "" and opts.args or nil)
+end, { nargs = "?", desc = "Browse datasets -> members -> open in a buffer" })
+
+vim.api.nvim_create_user_command("MvsEdit", function(opts)
+  ensure_setup().open_member(opts.args)
+end, { nargs = 1, desc = "Open DS(MEMBER) in a buffer" })
+
+vim.api.nvim_create_user_command("MvsWrite", function(opts)
+  ensure_setup().write_buffer(0, opts.bang)
+end, { bang = true, desc = "Write the current member buffer back to MVS (:MvsWrite! forces)" })
+
+vim.api.nvim_create_user_command("MvsDiff", function()
+  ensure_setup().diff_buffer(0)
+end, { desc = "Diff the buffer against the host copy" })
+
+vim.api.nvim_create_user_command("MvsMessages", function()
+  ensure_setup().messages()
+end, { desc = "Show diagnostics of the last operation + host console messages" })
+
+vim.api.nvim_create_user_command("MvsInfo", function(opts)
+  ensure_setup().info(opts.args, function(res, err)
+    if not res then return m().notify("info: " .. tostring(err), vim.log.levels.ERROR) end
+    m().notify(("%s RECFM=%s LRECL=%s BLKSIZE=%s DSORG=%s VOL=%s"):format(
+      res.name, res.recfm, res.lrecl, res.blksize, res.dsorg, res.volser))
+  end)
+end, { nargs = 1, desc = "Show DCB attributes of a dataset" })
+
+vim.api.nvim_create_user_command("MvsDelete", function(opts)
+  ensure_setup().delete(opts.args, function(res, err)
+    if not res then return m().notify("delete: " .. tostring(err), vim.log.levels.ERROR) end
+    m().notify("deleted " .. (res.deleted or opts.args))
+  end)
+end, { nargs = 1, desc = "Delete a member" })
+
+vim.api.nvim_create_user_command("MvsTso", function(opts)
+  ensure_setup().tso(opts.args, function(out, err)
+    if not out then return m().notify("tso: " .. tostring(err), vim.log.levels.ERROR) end
+    local b = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(b, 0, -1, false, vim.split(out, "\n", { plain = true }))
+    vim.bo[b].filetype = "mvsout"
+    vim.api.nvim_open_win(b, true, { split = "botright", height = 12, style = "minimal" })
+  end)
+end, { nargs = 1, desc = "Run a TSO command (paged output in a scratch window)" })
+
+vim.api.nvim_create_user_command("MvsSubmit", function(opts)
+  local file = opts.args ~= "" and opts.args or vim.api.nvim_buf_get_name(0)
+  ensure_setup().submit(file, function(out, err)
+    if err then return m().notify("submit: " .. tostring(err), vim.log.levels.ERROR) end
+    m().notify((out or "submitted"):gsub("%s+$", ""))
+  end)
+end, { nargs = "?", desc = "Submit a JCL deck via the card reader (3505)" })
+
+vim.api.nvim_create_user_command("MvsConsole", function(opts)
+  ensure_setup().console(opts.args, function(out, err)
+    if err then return m().notify("console: " .. tostring(err), vim.log.levels.ERROR) end
+    m().notify((out or ""):gsub("%s+$", ""))
+  end)
+end, { nargs = 1, desc = "MVS console command via the Hercules HTTP console" })

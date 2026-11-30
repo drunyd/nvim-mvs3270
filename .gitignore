@@ -1,0 +1,24 @@
+# project config - contains the TSO userid and possibly the password
+.mvs3270
+.mvs3270rc
+.mvs3270.local
+
+# research artefacts from the protocol spike (regenerable)
+m0/files/
+
+# editor / OS noise
+.DS_Store
+*.swp
+*.swo
+*~
+
+# traces and logs
+*.log
+*.trc
+x3trc*
+x3scr*
+
+# local caches written by bin/mvs
+last.log
+last.log.prev
+backups/

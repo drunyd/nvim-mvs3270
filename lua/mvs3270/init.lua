@@ -1,0 +1,350 @@
+-- mvs3270: edit MVS/TK4- datasets in Neovim through bin/mvs (s3270 + IND$FILE).
+local cli = require("mvs3270.cli")
+local buf = require("mvs3270.buf")
+local project = require("mvs3270.project")
+
+local sync_cli   -- forward declaration (defined after the project loader)
+
+local M = {}
+
+M.config = {
+  cli = nil,                  -- path to bin/mvs (auto-detected)
+  host = "192.168.1.142",
+  port = 3270,
+  http = 8038,
+  user = "HERC01",
+  pass = nil,                 -- prompted once per session when nil
+  model = 4,
+  page_delay = nil,
+  two_phase = true,           -- upload to a temp member, verify, then rotate/rename
+  backup = true,              -- keep a local copy of the host version before overwriting
+  mask = nil,                 -- default mask for :MvsList (e.g. "HERC01.*.JCL")
+  notifier = nil,             -- fun(msg, level)
+}
+
+local function root_dir()
+  local src = debug.getinfo(1, "S").source:sub(2)
+  return vim.fn.fnamemodify(src, ":h:h:h")   -- .../lua/mvs3270/init.lua -> plugin root
+end
+
+function M.setup(opts)
+  opts = opts or {}
+  M._setup_opts = vim.deepcopy(opts)
+  for k, v in pairs(opts) do M.config[k] = v end
+  if not M.config.cli then M.config.cli = root_dir() .. "/bin/mvs" end
+  if not M.config.pass then M.config.pass = vim.env.MVS_PASS end
+  M.reload_project()      -- project file overrides setup() for the keys it sets
+  sync_cli()
+  return M
+end
+
+--- Show the effective configuration and where it came from.
+function M.show_config()
+  local rows = {
+    ("cli        : %s"):format(M.config.cli or "-"),
+    ("project    : %s"):format(M.project.path or "(none found)"),
+    ("backend    : %s"):format(M.config.backend or "scriptport"),
+    ("host       : %s:%s (http %s)"):format(M.config.host, M.config.port, M.config.http),
+    ("user       : %s"):format(M.config.user),
+    ("password   : %s"):format(M.config.pass and "set" or "will prompt"),
+    ("model      : %s"):format(M.config.model),
+    ("mask       : %s"):format(M.config.mask or ("%s.*"):format(M.config.user)),
+    ("two_phase  : %s"):format(tostring(M.config.two_phase)),
+    ("backup     : %s"):format(tostring(M.config.backup)),
+  }
+  local b = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b, 0, -1, false, rows)
+  vim.bo[b].filetype = "mvslog"
+  vim.api.nvim_open_win(b, true, { split = "below", height = #rows })
+end
+
+M.project = { path = nil, values = nil }
+
+local PROJECT_KEYS = {
+  "backend", "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
+  "two_phase", "backup", "mask", "cli", "page_delay",
+}
+
+local function as_bool(v)
+  if v == nil then return nil end
+  if type(v) == "boolean" then return v end
+  return not (v == "false" or v == "0" or v == "no" or v == "off")
+end
+
+--- (Re)load `.mvs3270` from the current directory upwards. Values in the project
+--- file override setup() options for the keys it defines.
+function M.reload_project()
+  local values, path = project.load(vim.fn.getcwd())
+  M.project = { path = path, values = values }
+  M._loaded_cwd = vim.fn.getcwd()
+  if not values then return false end
+  for _, k in ipairs(PROJECT_KEYS) do
+    local v = values[k]
+    if v ~= nil then
+      if k == "two_phase" or k == "backup" then
+        M.config[k] = as_bool(v)
+      elseif k == "port" or k == "http" or k == "model" then
+        M.config[k] = tonumber(v) or M.config[k]
+      elseif k == "page_delay" then
+        M.config[k] = tonumber(v)
+      else
+        M.config[k] = v
+      end
+    end
+  end
+  local pass = project.resolve_pass(values)
+  if pass and pass ~= "" then M.config.pass = pass end
+  return true
+end
+
+--- Apply config to the CLI wrapper (call after any config change).
+sync_cli = function()
+  cli.setup({
+    cli = M.config.cli,
+    host = M.config.host,
+    user = M.config.user,
+    pass = M.config.pass,
+    model = M.config.model,
+    http = M.config.http,
+    page_delay = M.config.page_delay,
+  })
+end
+M.sync_cli = sync_cli
+
+--- Reload the project file if the cwd changed since the last load.
+function M.maybe_reload()
+  if M._loaded_cwd ~= vim.fn.getcwd() then
+    M.reload_project()
+    sync_cli()
+  end
+end
+
+local function notify(msg, level)
+  if M.config.notifier then return M.config.notifier(msg, level) end
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "mvs3270" })
+end
+M.notify = notify
+
+--- Ask for the TSO password once, then remember it for the Neovim session.
+local function ensure_pass()
+  if M.config.pass and M.config.pass ~= "" then return true end
+  M.maybe_reload()
+  local ok, val = pcall(vim.fn.inputsecret, ("TSO password for %s: "):format(M.config.user))
+  if not ok or val == nil or val == "" then
+    notify("no password supplied", vim.log.levels.ERROR)
+    return false
+  end
+  M.config.pass = val
+  cli.setup({ cli = M.config.cli, host = M.config.host, user = M.config.user,
+              pass = val, model = M.config.model, http = M.config.http,
+              page_delay = M.config.page_delay })
+  return true
+end
+
+-- ---------------------------------------------------------------- API (async, callback style)
+local function with_pass(fn)
+  return function(...)
+    M.maybe_reload()
+    if not ensure_pass() then return end
+    return fn(...)
+  end
+end
+
+M.health = with_pass(function(cb)
+  cli.run({ "health" }, {}, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.list = with_pass(function(prefix, cb)
+  if type(prefix) == "function" then cb, prefix = cb, nil end
+  local args = { "list" }
+  if prefix and prefix ~= "" then table.insert(args, prefix) end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.members = with_pass(function(ds, cb)
+  cli.run({ "members", ds }, {}, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.info = with_pass(function(ds, cb)
+  cli.run({ "info", ds }, {}, cb)
+end)
+
+--- sha256 of a buffer's content, identical to sha256sum of the downloaded file
+--- (lines joined by LF, trailing LF).
+function M.hash(lines)
+  return vim.fn.sha256(table.concat(lines, "\n") .. "\n")
+end
+
+M.read = with_pass(function(spec, cb)
+  cli.run({ "read", spec, "-" }, { json = false }, function(out, err, code)
+    if err then return cb(nil, err, code) end
+    local lines = vim.split(out, "\n", { plain = true })
+    if lines[#lines] == "" then table.remove(lines) end
+    cb(lines, nil, 0)
+  end)
+end)
+
+--- Upload a member.  opts: { expect = <sha>, two_phase = bool, force = bool }
+M.write = with_pass(function(spec, lines, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local tmp = vim.fn.tempname()
+  vim.fn.writefile(lines, tmp)
+  local args = { "write", spec, tmp }
+  if opts.force then
+    table.insert(args, "--force")
+  elseif opts.expect then
+    table.insert(args, "--expect-hash"); table.insert(args, opts.expect)
+  end
+  if opts.two_phase ~= false then table.insert(args, "--two-phase") end
+  cli.run(args, {}, function(res, err, code)
+    vim.fn.delete(tmp)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.delete = with_pass(function(spec, cb)
+  cli.run({ "delete", spec }, {}, cb)
+end)
+
+M.tso = with_pass(function(cmd, cb)
+  cli.run({ "tso", cmd }, { json = false }, cb)
+end)
+
+M.submit = function(file, cb)
+  cli.run({ "submit", file }, { json = false }, cb)
+end
+
+M.console = function(cmd, cb)
+  cli.run({ "console", cmd }, { json = false }, cb)
+end
+
+-- ---------------------------------------------------------------- buffers
+local err_hint = function(msg, code)
+  if code == 6 then
+    return notify(msg .. "  (host copy changed - :MvsDiff to compare, :MvsWrite! to force)",
+      vim.log.levels.ERROR)
+  end
+  notify(msg .. "  (:MvsMessages for details)", vim.log.levels.ERROR)
+end
+
+M.open_member = with_pass(function(spec, cb)
+  cb = cb or function() end
+  M.read(spec, function(lines, err, code)
+    if not lines then
+      return err_hint(("cannot read %s: %s"):format(spec, err or code), code)
+    end
+    local b = buf.open(spec, lines, M.hash(lines), function(bb, force)
+      M.write_buffer(bb, force)
+    end)
+    cb(b)
+  end)
+end)
+
+--- Write the buffer back, guarded by the hash captured when it was opened.
+function M.write_buffer(b, force)
+  b = b or vim.api.nvim_get_current_buf()
+  local info = buf.info(b)
+  if not info then
+    return notify("current buffer is not an MVS member", vim.log.levels.WARN)
+  end
+  local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  M.write(info.spec, lines, {
+    expect = force and nil or info.sha,
+    force = force,
+    two_phase = M.config.two_phase,
+  }, function(res, err, code)
+    if not res then
+      info.error = err
+      return err_hint(("write failed: %s"):format(err or code), code)
+    end
+    info.sha = res.sha256
+    info.error = nil
+    vim.api.nvim_buf_set_option(b, "modified", false)
+    notify(("wrote %s (%d bytes, %s)"):format(info.spec, res.bytes or -1, res.mode or "direct"))
+  end)
+end
+
+--- Show a unified diff between the buffer and the host copy.
+function M.diff_buffer(b)
+  b = b or vim.api.nvim_get_current_buf()
+  local info = buf.info(b)
+  if not info then return notify("not an MVS member", vim.log.levels.WARN) end
+  local mine = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  M.read(info.spec, function(remote, err, code)
+    if not remote then return err_hint(("cannot read %s: %s"):format(info.spec, err or code), code) end
+    local okd, d = pcall(vim.diff, table.concat(remote, "\n"), table.concat(mine, "\n"),
+      { result_type = "unified", ctx = 3 })
+    local out = { ("--- host: %s"):format(info.spec), ("+++ buffer: %s"):format(info.spec) }
+    if okd and d and d ~= "" then
+      vim.list_extend(out, vim.split(d, "\n", { plain = true }))
+    else
+      table.insert(out, "(no differences)")
+    end
+    local db = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(db, 0, -1, false, out)
+    vim.bo[db].filetype = "diff"
+    vim.api.nvim_open_win(db, true, { split = "below", height = 14 })
+  end)
+end
+
+--- Diagnostics of the last run: what was attempted, the final screen, host messages.
+function M.messages(cb)
+  cb = cb or function() end
+  cli.run({ "log", "40" }, { json = false }, function(out, err)
+    local lines = vim.split(out or err or "", "\n", { plain = true })
+    local mb = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(mb, 0, -1, false, lines)
+    vim.bo[mb].filetype = "mvslog"
+    vim.bo[mb].modifiable = false
+    vim.api.nvim_open_win(mb, true, { split = "below", height = 20 })
+    cb(mb)
+  end)
+end
+
+-- ---------------------------------------------------------------- interactive flows
+local function pick(items, label, fmt, cb)
+  if #items == 0 then return cb(nil) end
+  vim.ui.select(items, {
+    prompt = label,
+    format_item = function(item) return fmt(item) end,
+  }, function(choice) cb(choice) end)
+end
+
+M.pick_dataset = with_pass(function(prefix, cb)
+  M.list(prefix or M.config.user, function(res, err)
+    if not res then return notify(("list failed: %s"):format(err), vim.log.levels.ERROR) end
+    pick(res, "Dataset", function(d) return d.name end, cb)
+  end)
+end)
+
+M.pick_member = with_pass(function(ds, cb)
+  M.members(ds, function(res, err)
+    if not res then return notify(("members failed: %s"):format(err), vim.log.levels.ERROR) end
+    pick(res, ds, function(m) return m.name end, function(choice)
+      cb(choice and (ds .. "(" .. choice.name .. ")") or nil)
+    end)
+  end)
+end)
+
+function M.pick_and_edit(prefix)
+  prefix = prefix or M.config.mask
+  M.pick_dataset(prefix, function(ds)
+    if not ds then return end
+    M.pick_member(ds.name, function(spec)
+      if spec then M.open_member(spec) end
+    end)
+  end)
+end
+
+return M

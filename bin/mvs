@@ -1,0 +1,476 @@
+#!/usr/bin/env bash
+# mvs - talk to an MVS/TK4- system through s3270 (IND$FILE + TSO screen scraping).
+# Machine-readable interface for the Neovim plugin; see docs/CLI.md.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+. "$HERE/lib/session.sh"
+
+PROG=${0##*/}
+_log_file_init "$@"
+JSON=${MVS_JSON:-0}
+MVS_LAST_ERROR=""
+
+usage() {
+  cat <<EOF
+usage: $PROG [options] <command> [args]
+
+commands:
+  health                  check host/emulator/logon, print a one-line status
+  list [prefix]           list datasets under <prefix> (default: \$MVS_USER)
+  members <ds>            list members of a partitioned dataset
+  info <ds>               DCB attributes + volume of a dataset
+  read <ds(member)> [out] download a member to <out> (default: stdout)
+  write <ds(member)> <file> [options]
+                          upload a member. options:
+                            --expect-hash H   refuse if the host copy differs
+                            --two-phase       upload to a temp member, verify, RENAME
+                            --force           skip the conflict guard
+  hash <ds(member)>       sha256 of the host copy (drift detection)
+  log [lines]             diagnostics of the last run + recent host messages
+  delete <ds(member)>     delete a member
+  tso "<command>"         run a TSO command, print its (paged) output
+  submit <file.jcl>       submit a JCL deck through the 3505 card reader
+  console "<command>"     MVS console command via the 8038 HTTP console
+
+options:
+  --json            JSON output (also MVS_JSON=1)
+  --user U          TSO userid            (env MVS_USER,  default HERC01)
+  --pass P          TSO password          (env MVS_PASS)
+  --host H          hostname              (env MVS_HOST)
+  --port N          telnet port           (env MVS_PORT,  default 3270)
+  --http N          Hercules HTTP port    (env MVS_HTTP,  default 8038)
+  --model N         3270 model 2|3|4|5    (env MVS_MODEL, default 4)
+  --scriptport N    force a script port   (env MVS_SP)
+  --config FILE     read key=value settings from FILE (see docs/CLI.md)
+  --verbose         progress on stderr
+  --quiet           no progress on stderr
+exit: 0 ok | 1 error | 2 usage | 3 auth/in-use | 4 host unreachable | 5 transfer failed |
+      6 conflict (host copy changed)
+EOF
+}
+
+# ------------------------------------------------------------------ helpers
+jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+json_list() { # json_list <kind> <name>...
+  local kind="$1"; shift
+  local first=1
+  printf '['
+  for n in "$@"; do
+    [ $first -eq 1 ] || printf ','
+    first=0
+    printf '{"kind":"%s","name":"%s"}' "$kind" "$(jesc "$n")"
+  done
+  printf ']\n'
+}
+
+parse_dsnames() {  # from LISTC LEVEL output
+  grep -oE '^ *(NONVSAM|ALIAS|CLUSTER|GDG|PATH) +-+ +[^ ]+' \
+    | sed -E 's/^ *([A-Z]+) +-+ +//'
+}
+
+parse_members() { # from LISTDS ... MEMBERS output
+  awk '/--MEMBERS--/{f=1;next} f' | grep -E '^ *[A-Z$#@][A-Z0-9$#@]{0,7} *$' | sed -E 's/^ *//;s/ *$//'
+}
+
+norm_ds() { # accept NAME or NAME(MEMBER); prints the host form to pass to IND$FILE
+  printf '%s' "$1"
+}
+
+need_pass() {
+  if [ -z "$MVS_PASS" ]; then
+    if [ -t 0 ]; then
+      printf 'TSO password for %s: ' "$MVS_USER" >&2
+      stty -echo 2>/dev/null; IFS= read -r MVS_PASS; stty echo 2>/dev/null
+      printf '\n' >&2
+    else
+      echo "no password: set MVS_PASS or pass --pass" >&2
+      exit 3
+    fi
+  fi
+}
+
+record_exit() {
+  local code=$?
+  if [ "$code" -ne 0 ]; then
+    mvs_diag "exit $code"
+    echo "details: $PROG log" >&2
+  fi
+}
+cleanup() { record_exit; mvs_logoff; session_stop; }
+trap cleanup EXIT INT TERM
+
+# ------------------------------------------------------------------ commands
+cmd_health() {
+  need_pass
+  local t0 status=ok
+  t0=$(date +%s)
+  mvs_login || { status="login-failed"; }
+  local dt=$(( $(date +%s) - t0 ))
+  if [ "$JSON" = 1 ]; then
+    printf '{"host":"%s","port":%s,"user":"%s","model":%s,"status":"%s","ms":%s}\n' \
+      "$MVS_HOST" "$MVS_PORT" "$MVS_USER" "$MVS_MODEL" "$status" "$((dt * 1000))"
+  else
+    echo "$MVS_USER@$MVS_HOST:$MVS_PORT model $MVS_MODEL: $status (${dt}s)"
+  fi
+  [ "$status" = ok ] || exit 4
+}
+
+# TSO LISTC accepts "*" only as a complete qualifier ("HERC01.*.JCL" works,
+# "HERC01.CMD*" and "*" do not). So: list everything under the longest literal
+# qualifier prefix, then filter locally with a shell-ish glob.
+glob_to_re() { # glob_to_re <mask>
+  printf '%s' "$1" | sed -e 's/[.[\^$()+{}|]/\\&/g' -e 's/\*/.*/g' -e 's/%/./g' -e 's/?/./g'
+}
+
+cmd_list() {
+  need_pass
+  local mask="${1:-$MVS_USER}"
+  mask=$(printf '%s' "$mask" | tr 'a-z' 'A-Z')
+
+  # longest literal prefix of qualifiers
+  local base="" rest="$mask" q
+  while [ -n "$rest" ]; do
+    q="${rest%%.*}"
+    case "$q" in
+      *'*'*|*'%'*|*'?'*) break ;;
+    esac
+    base="${base:+$base.}$q"
+    case "$rest" in
+      *.*) rest="${rest#*.}" ;;
+      *) rest="" ;;
+    esac
+  done
+  if [ -z "$base" ]; then
+    echo "list: the mask must start with a literal qualifier (e.g. HERC01.*.JCL)" >&2
+    exit 2
+  fi
+
+  mvs_tso "LISTC LEVEL('$base')" || exit $?
+  local names
+  if printf '%s' "$mask" | grep -qE '[*%?]'; then
+    local re; re="^$(glob_to_re "$mask")\$"
+    _vlog "mask: $mask -> /$re/"
+    names=$(parse_dsnames < "$MVS_OUT" | grep -E "$re")
+  else
+    names=$(parse_dsnames < "$MVS_OUT")
+  fi
+  if [ "$JSON" = 1 ]; then
+    if [ -n "$names" ]; then json_list NONVSAM $names; else printf '[]\n'; fi
+  else
+    if [ -n "$names" ]; then printf '%s\n' "$names"; else echo "(no datasets match $mask)"; fi
+  fi
+}
+
+cmd_members() {
+  need_pass
+  local ds="$1" names
+  mvs_tso "LISTDS '$ds' MEMBERS" || exit $?
+  names=$(parse_members < "$MVS_OUT")
+  if [ "$JSON" = 1 ]; then
+    [ -n "$names" ] && json_list MEMBER $names || printf '[]\n'
+  else
+    [ -n "$names" ] && printf '%s\n' "$names" || echo "(no members)"
+  fi
+}
+
+cmd_info() {
+  need_pass
+  local ds="$1" out recfm lrecl blksize dsorg vol
+  mvs_tso "LISTDS '$ds'" || exit $?
+  out=$(cat "$MVS_OUT")
+  recfm=$(printf '%s\n' "$out" | awk '/RECFM/{getline; print $1}')
+  lrecl=$(printf '%s\n' "$out"  | awk '/RECFM/{getline; print $2}')
+  blksize=$(printf '%s\n' "$out"| awk '/RECFM/{getline; print $3}')
+  dsorg=$(printf '%s\n' "$out"  | awk '/RECFM/{getline; print $4}')
+  vol=$(printf '%s\n' "$out"    | awk '/--VOLUMES--/{getline; gsub(/ /,""); print}')
+  if [ "$JSON" = 1 ]; then
+    printf '{"name":"%s","recfm":"%s","lrecl":"%s","blksize":"%s","dsorg":"%s","volser":"%s"}\n' \
+      "$(jesc "$ds")" "$recfm" "$lrecl" "$blksize" "$dsorg" "$vol"
+  else
+    printf '%-44s RECFM=%-3s LRECL=%-5s BLKSIZE=%-6s DSORG=%-3s VOL=%s\n' \
+      "$ds" "$recfm" "$lrecl" "$blksize" "$dsorg" "$vol"
+  fi
+}
+
+cmd_read() {
+  need_pass
+  local spec="$1" out="${2:--}" tmp rc
+  tmp=$(mktemp)
+  mvs_login || rc=$?
+  [ "${rc:-0}" = 0 ] || { rm -f "$tmp"; exit "${rc}"; }
+  if ! xfer_get "$(norm_ds "$spec")" "$tmp"; then
+    rm -f "$tmp"; echo "transfer failed: ${MVS_LAST_ERROR:-unknown}" >&2; exit 5
+  fi
+  if [ -s "$tmp" ]; then
+    if [ "$out" = "-" ]; then cat "$tmp"; else cp "$tmp" "$out" && echo "wrote $out" >&2; fi
+  else
+    rm -f "$tmp"; echo "transfer produced no data" >&2; exit 5
+  fi
+  rm -f "$tmp"
+}
+
+cmd_write() {
+  need_pass
+  local spec="$1" file="$2"; shift 2
+  local expect="" two_phase=0 force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --expect-hash) expect="$2"; shift ;;
+      --expect-hash=*) expect="${1#*=}" ;;
+      --two-phase) two_phase=1 ;;
+      --force) force=1 ;;
+      *) echo "write: unknown option $1" >&2; exit 2 ;;
+    esac
+    shift
+  done
+  [ -r "$file" ] || { echo "cannot read $file" >&2; exit 2; }
+
+  local lsha; lsha=$(sha256sum "$file" | awk '{print $1}')
+
+  mvs_login || exit $?
+
+  # ---- conflict guard: the remote copy must still be what we downloaded -------
+  local tmp; tmp=$(mktemp)
+  local has_remote=0
+  if xfer_get "$(norm_ds "$spec")" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    has_remote=1
+    local rsha; rsha=$(sha256sum "$tmp" | awk '{print $1}')
+    _log_add "remote hash: $rsha"
+    if [ -n "$expect" ] && [ "$expect" != "$rsha" ] && [ "$force" = 0 ]; then
+      rm -f "$tmp"
+      mvs_diag "conflict on $spec: remote changed since download"
+      if [ "$JSON" = 1 ]; then
+        printf '{"error":"conflict","name":"%s","expected":"%s","actual":"%s"}\n' \
+          "$(jesc "$spec")" "$(jesc "$expect")" "$rsha"
+      else
+        echo "conflict: $spec changed on the host" >&2
+        echo "  expected $expect" >&2
+        echo "  actual   $rsha" >&2
+        echo "  re-read the member, or force with --force" >&2
+      fi
+      exit 6
+    fi
+    # ---- backup before overwriting ------------------------------------------
+    local bdir="$MVS_CACHE/backups/$MVS_HOST/$MVS_USER"
+    mkdir -p "$bdir" 2>/dev/null
+    local bname; bname=$(printf '%s' "$spec" | tr '()' '__')
+    local bfile="$bdir/${bname}.$(date -u +%Y%m%dT%H%M%SZ).${rsha:0:12}"
+    if cp "$tmp" "$bfile" 2>/dev/null; then
+      _log_add "backup: $bfile"
+    fi
+  elif [ -n "$expect" ] && [ "$force" = 0 ]; then
+    rm -f "$tmp"
+    mvs_diag "member $spec does not exist on the host, but a hash was expected"
+    echo "conflict: $spec does not exist on the host (nothing to overwrite)" >&2
+    exit 6
+  fi
+  rm -f "$tmp"
+
+  # ---- two-phase: temp member -> verify -> rotate target to backup -> rename ---
+  # TSO RENAME refuses to overwrite ("MEMBER x ALREADY EXISTS"), so an existing member
+  # is first rotated to a backup member, then the verified upload is renamed in.
+  local mode="direct" tmpmem="" bakmem="" rename_failed=0
+  local ds="${spec%%(*}"
+  if [ "$two_phase" = 1 ]; then
+    mode="two-phase"
+    tmpmem="M$(date +%N | cut -c1-6)"
+    bakmem="B$(date +%N | cut -c7-12)"
+    local target="$ds($tmpmem)"
+    _log_add "two-phase: uploading to $target"
+
+    if ! xfer_put "$(norm_ds "$target")" "$file"; then
+      mvs_diag "upload failed for $target: ${MVS_LAST_ERROR:-unknown}"
+      echo "transfer failed: ${MVS_LAST_ERROR:-unknown}" >&2
+      exit 5
+    fi
+
+    # verify the uploaded copy byte-for-byte
+    local back; back=$(mktemp)
+    local ok=1
+    if xfer_get "$(norm_ds "$target")" "$back" 2>/dev/null && [ -s "$back" ]; then
+      [ "$(sha256sum "$back" | awk '{print $1}')" = "$lsha" ] || ok=0
+    else
+      ok=0
+    fi
+    rm -f "$back"
+    if [ "$ok" = 0 ]; then
+      mvs_tso "DELETE '$target'" >/dev/null 2>&1
+      mvs_diag "two-phase verify failed for $target (content mismatch after upload)"
+      echo "two-phase write failed: uploaded copy does not match $file" >&2
+      exit 5
+    fi
+
+    if [ "${has_remote:-0}" = 1 ]; then
+      if ! mvs_tso_ok "RENAME '$spec' '$ds($bakmem)'"; then
+        mvs_tso "DELETE '$target'" >/dev/null 2>&1
+        mvs_diag "two-phase: cannot rotate $spec to $ds($bakmem): ${MVS_LAST_ERROR:-unknown}"
+        echo "two-phase write failed: cannot create backup member (${MVS_LAST_ERROR:-unknown})" >&2
+        exit 5
+      fi
+      _log_add "rotated $spec -> $ds($bakmem)"
+    fi
+
+    if ! mvs_tso_ok "RENAME '$target' '$spec'"; then
+      rename_failed=1
+      mvs_diag "two-phase: RENAME $target -> $spec failed: ${MVS_LAST_ERROR:-unknown}"
+      # roll back so the member is never left missing
+      if [ "${has_remote:-0}" = 1 ]; then
+        mvs_tso_ok "RENAME '$ds($bakmem)' '$spec'" \
+          && _log_add "rolled back $ds($bakmem) -> $spec" \
+          || _log_add "ROLLBACK FAILED: backup member is $ds($bakmem)"
+      fi
+      mvs_tso "DELETE '$target'" >/dev/null 2>&1
+      echo "two-phase write failed: rename failed (${MVS_LAST_ERROR:-unknown})" >&2
+      exit 5
+    fi
+    _log_add "renamed $target -> $spec"
+
+    if [ "${has_remote:-0}" = 1 ]; then
+      mvs_tso "DELETE '$ds($bakmem)'" >/dev/null 2>&1 && _log_add "removed backup $ds($bakmem)"
+    fi
+  else
+    if ! xfer_put "$(norm_ds "$spec")" "$file"; then
+      mvs_diag "upload failed for $spec: ${MVS_LAST_ERROR:-unknown}"
+      echo "transfer failed: ${MVS_LAST_ERROR:-unknown}" >&2
+      exit 5
+    fi
+  fi
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"written":"%s","from":"%s","bytes":%s,"sha256":"%s","mode":"%s"}\n' \
+      "$(jesc "$spec")" "$(jesc "$file")" "$(wc -c <"$file")" "$lsha" "$mode"
+  else
+    echo "wrote $spec ($(wc -c <"$file") bytes, $mode)"
+  fi
+}
+
+cmd_hash() { # remote content hash, so a client can detect drift
+  need_pass
+  local spec="$1" tmp; tmp=$(mktemp)
+  mvs_login || { rm -f "$tmp"; exit $?; }
+  if ! xfer_get "$(norm_ds "$spec")" "$tmp"; then
+    rm -f "$tmp"
+    mvs_diag "cannot read $spec for hashing"
+    echo "cannot read $spec" >&2
+    exit 5
+  fi
+  local sha bytes
+  sha=$(sha256sum "$tmp" | awk '{print $1}')
+  bytes=$(wc -c < "$tmp")
+  rm -f "$tmp"
+  if [ "$JSON" = 1 ]; then
+    printf '{"name":"%s","sha256":"%s","bytes":%s}\n' "$(jesc "$spec")" "$sha" "$bytes"
+  else
+    echo "$sha  $spec"
+  fi
+}
+
+cmd_log() { # what the last run was doing, plus recent host messages
+  local n="${1:-40}"
+  if [ -s "$MVS_LOG_PREV" ]; then
+    cat "$MVS_LOG_PREV"
+  elif [ -s "$MVS_LOG" ]; then
+    cat "$MVS_LOG"
+  else
+    echo "(no log yet: $MVS_LOG)"
+  fi
+  echo
+  echo "--- host console (last $n) ---"
+  mvs_console '/d a,l' >/dev/null 2>&1 || true
+  curl -s --max-time 8 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?ts=$$" 2>/dev/null \
+    | tr -d '\000' | sed -e 's/<[^>]*>//g' \
+    | grep -aE '(HH[CF]|IEE|IEA|IEF|IEC|IST|IKJ|IKT|IRA|IAT|\$HASP)' \
+    | grep -av '^HHC00008I' | tail -n "$n"
+}
+
+cmd_delete() {
+  need_pass
+  local spec="$1"
+  mvs_tso "DELETE '$spec'" || exit $?
+  local out; out=$(cat "$MVS_OUT")
+  if printf '%s\n' "$out" | grep -qi DELETED; then
+    [ "$JSON" = 1 ] && printf '{"deleted":"%s"}\n' "$(jesc "$spec")" || echo "deleted $spec"
+  else
+    printf '%s\n' "$out" >&2
+    echo "delete failed" >&2
+    exit 1
+  fi
+}
+
+cmd_tso() {
+  need_pass
+  mvs_tso "$1" || exit $?
+  cat "$MVS_OUT"
+}
+
+cmd_submit() { mvs_submit "$1" || exit $?; }
+
+cmd_console() { mvs_console "$1"; }
+
+# ------------------------------------------------------------------ dispatch
+CONFIG_FILE=""
+CMD=""
+ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --json) JSON=1 ;;
+    --user) MVS_USER="$2"; shift ;;
+    --pass) MVS_PASS="$2"; shift ;;
+    --host) MVS_HOST="$2"; shift ;;
+    --port) MVS_PORT="$2"; shift ;;
+    --http) MVS_HTTP="$2"; shift ;;
+    --model) MVS_MODEL="$2"; shift ;;
+    --scriptport) MVS_SP="$2"; shift ;;
+    --config) CONFIG_FILE="$2"; shift ;;
+    --verbose) MVS_VERBOSE=1 ;;
+    --quiet) MVS_QUIET=1 ;;
+    -*) echo "unknown option $1" >&2; usage; exit 2 ;;
+    *) CMD="$1"; shift; ARGS=("$@"); break ;;
+  esac
+  shift
+done
+
+# project/session config file: "key = value", # comments. Keys: backend (ignored here),
+# host, port, http, user, pass, pass_env, pass_cmd, model.
+if [ -n "${CONFIG_FILE:-}" ]; then
+  if [ ! -r "$CONFIG_FILE" ]; then echo "cannot read config $CONFIG_FILE" >&2; exit 2; fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    [ -z "${line// /}" ] && continue
+    case "$line" in *=*) ;; *) continue ;; esac
+    key=$(printf '%s' "${line%%=*}" | tr -d ' \t')
+    val=$(printf '%s' "${line#*=}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+                                     -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")
+    case "$key" in
+      host) MVS_HOST="$val" ;;
+      port) MVS_PORT="$val" ;;
+      http) MVS_HTTP="$val" ;;
+      user) MVS_USER="$val" ;;
+      pass) MVS_PASS="$val" ;;
+      pass_env) eval "MVS_PASS=\${$val:-}" ;;
+      pass_cmd) MVS_PASS=$(sh -c "$val" 2>/dev/null | head -1) ;;
+      model) MVS_MODEL="$val" ;;
+      backend) : ;;   # only the emulator backend exists today
+    esac
+  done < "$CONFIG_FILE"
+fi
+
+case "$CMD" in
+  health)   cmd_health ;;
+  list)     cmd_list "${ARGS[0]:-}" ;;
+  members)  [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_members "${ARGS[0]}" ;;
+  info)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_info "${ARGS[0]}" ;;
+  read)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_read "${ARGS[0]}" "${ARGS[1]:--}" ;;
+  write)    [ ${#ARGS[@]} -ge 2 ] || { usage; exit 2; }; cmd_write "${ARGS[@]}" ;;
+  hash)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_hash "${ARGS[0]}" ;;
+  log)      cmd_log "${ARGS[0]:-40}" ;;
+  delete)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_delete "${ARGS[0]}" ;;
+  tso)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_tso "${ARGS[0]}" ;;
+  submit)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_submit "${ARGS[0]}" ;;
+  console)  [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_console "${ARGS[0]}" ;;
+  "")       usage; exit 2 ;;
+  *)        echo "unknown command: $CMD" >&2; usage; exit 2 ;;
+esac

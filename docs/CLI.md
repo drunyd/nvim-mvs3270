@@ -1,0 +1,336 @@
+# `mvs` CLI — interface specification
+
+Reference implementation of everything the Neovim plugin needs, and the contract any other
+implementation (Windows/PCOMM, a native TN3270 client, a test double) must satisfy.
+
+- Implementation: [`bin/mvs`](../bin/mvs) (bash) + [`lib/session.sh`](../lib/session.sh)
+- Proven against: TK4- 3.8j, Hercules 4.00, `c3270/s3270 4.5ga5`, see [`../m0/NOTES.md`](../m0/NOTES.md)
+- Status: every command below has been exercised against the live system
+
+---
+
+## 1. Model
+
+The CLI is **stateless and ephemeral**: one command = one emulator session = logon → work → logoff.
+Measured cost: **~2 s per invocation** (logon 1.1-1.3 s, work 0.1 s, logoff ~0.5 s) with the
+event-driven waits described below. An earlier sleep-based version took 14–23 s; see
+`../m0/NOTES.md` for the breakdown. Ephemeral is the safest lifecycle; the sequences are the same
+ones a persistent "worker" session would use (executed once instead of per command).
+
+All host interaction goes through the emulator's **script protocol** (`s3270 -scriptport PORT`),
+never through a terminal UI. `Transfer()` = IND$FILE for file movement, TSO screen scraping for
+metadata.
+
+## 2. Configuration
+
+| Env | Flag | Default | Meaning |
+|---|---|---|---|
+| `MVS_HOST` | `--host` | `192.168.1.142` | host running Hercules |
+| `MVS_PORT` | `--port` | `3270` | TN3270 port |
+| `MVS_HTTP` | `--http` | `8038` | Hercules HTTP console port |
+| `MVS_USER` | `--user` | `HERC01` | TSO userid |
+| `MVS_PASS` | `--pass` | — | TSO password (prompted on a tty if unset) |
+| `MVS_MODEL` | `--model` | `4` | 3270 model (4 = 80x43) |
+| `MVS_SP` | `--scriptport` | random | script port for the emulator |
+| `MVS_JSON` | `--json` | `0` | machine-readable output |
+| `MVS_VERBOSE` | `--verbose` | `0` | progress on stderr |
+| `MVS_QUIET` | `--quiet` | `0` | silence progress |
+| `MVS_PAGE_DELAY` | — | unset | optional extra settle time after paging |
+
+`--config FILE` reads the same `key = value` file the plugin uses (`.mvs3270`): `host`, `port`,
+`http`, `user`, `pass`, `pass_env`, `pass_cmd`, `model`, `backend` (parsed, only `scriptport`
+exists today). Values override the environment.
+
+Exit codes: `0` ok · `1` error · `2` usage · `3` auth or userid-in-use · `4` host unreachable ·
+`5` transfer failed · `6` conflict (host copy changed since the client read it).
+
+## 3. Commands
+
+### `health`
+Logon probe. Text: `HERC01@192.168.1.142:3270 model 4: ok (13s)`.
+JSON: `{"host":…,"port":3270,"user":…,"model":4,"status":"ok","ms":13000}`
+
+### `list [mask]`
+Datasets matching `mask` (default: the userid). Two shapes:
+
+- **literal prefix** (`HERC01`, `HERC01.PRACTICE`) → `LISTC LEVEL('prefix')`, everything below it.
+- **mask** (`HERC01.*.JCL`, `HERC01.T*`, `HERC01.*.AS?`) → list everything under the longest literal
+  qualifier (`HERC01`) and filter locally.
+
+Mask semantics: `*` matches any run of characters (including dots), `%` and `?` match one character.
+The mask must start with a literal qualifier; `*.JCL` is rejected with exit 2.
+
+Why local filtering: TSO's `LISTC` only accepts `*` as a **whole qualifier** —
+`LISTC ENT('HERC01.*.JCL')` works, `LISTC ENT('HERC01.CMD*')` answers
+`INVALID DATA SET NAME`, and `LISTC LEVEL('HERC01.*')` answers `INVALID USE OF *`.
+JSON: `[{"kind":"NONVSAM","name":"HERC01.PRACTICE.JCL"}, …]`
+
+### `members <ds>`
+Member names. Source: `LISTDS '<ds>' MEMBERS`, paged.
+JSON: `[{"kind":"MEMBER","name":"HELLO"}]`
+
+### `info <ds>`
+DCB + volume. Source: `LISTDS '<ds>'`.
+JSON: `{"name":…,"recfm":"FB","lrecl":"80","blksize":"3120","dsorg":"PO","volser":"MVSCAT"}`
+
+### `read <ds(member)> [outfile]`
+IND$FILE GET to `outfile`, or stdout when omitted / `-`.
+
+### `write <ds(member)> <file> [--expect-hash H] [--two-phase] [--force]`
+Upload a member. Options:
+
+| Option | Effect |
+|---|---|
+| `--expect-hash H` | download the host copy first; abort with exit **6** if its sha256 ≠ H |
+| `--two-phase` | upload to a temp member, verify the bytes, rotate the old member to a backup member, `RENAME` the temp in, delete the backup (rollback on failure) |
+| `--force` | skip the conflict guard |
+
+Both flags are optional and independent; `--two-phase` alone is a "safe replace". Whenever the host
+copy exists, it is copied to the local cache first:
+
+```
+~/.cache/mvs3270/backups/<host>/<user>/<DS>_<MEMBER>_.<UTC-ts>.<sha12>
+```
+
+### `hash <ds(member)>`
+sha256 of the host copy, plus its size. JSON: `{"name":…,"sha256":…,"bytes":…}`.
+The value matches `sha256sum` of the downloaded file, i.e. lines joined with LF **plus a trailing
+LF** — the same value a client computes from its buffer.
+
+### `log [lines]`
+Diagnostics of the **previous** run (`~/.cache/mvs3270/last.log` rotated to `last.log.prev`): the
+command line, host/user, any error text, the emulator's message, a **snapshot of the final screen**
+(so you can see on which panel an upload/download stopped) and the last console messages. Then it
+appends a live console tail. Every failed run writes this automatically and prints
+`details: mvs log` on stderr.
+
+### `delete <ds(member)>`
+`DELETE '<ds(member)>'` via TSO; fails unless the host reports `DELETED`.
+
+### `tso "<command>"`
+Run any TSO command, print its paged output.
+
+### `submit <file.jcl>`
+Card reader: `{ cat file; printf '/*EOF\n'; } > /dev/tcp/HOST/3505`. **No TSO session** and no
+emulator at all — the cheapest way to run a job.
+
+### `console "<command>"`
+MVS console via the Hercules HTTP console. `"/"`-prefix = guest OS (`/d a,l`, `/$du`), no prefix =
+Hercules command (`ipl`, `quit`).
+
+---
+
+## 4. Wire behaviour every implementation must reproduce
+
+These are the exact steps. They are not stylistic — each one exists because the alternative failed
+on the real system (see `../m0/NOTES.md` for the failure messages).
+
+### 4.1 Bootstrap (logon)
+
+```
+connect(HOST, PORT, model=4)
+Clear
+String("<userid>") ; Enter ; wait 2s
+if screen contains "PASSWORD": String("<password>") ; Enter ; wait 3s
+if screen contains "PASSWORD NOT AUTHORIZED"      -> error 3 (auth)
+if screen contains "IN USE"                       -> error 3 (stranded session)
+loop up to 8x: if screen contains "TSO Applications" break else Enter ; wait 2s
+if no "TSO Applications"                          -> error 4
+PF(3)                                             -> TSO READY
+```
+
+Note: the TSO Applications panel **pre-fills `Option ===> 1`**; pressing Enter on it launches RFE.
+Detect the panel by its title and never press Enter there.
+
+### 4.2 READY (before every command and every transfer)
+
+```
+Clear ; wait 1.2s
+Enter ; wait 1.8s        # TSO repaints READY *with a formatted input field*
+```
+
+`Clear` alone leaves an unformatted screen: `Transfer()` then fails with
+`Cannot begin transfer: input field too small`. Do **not** call `Home()` or `EraseEOF()` after this —
+`Home` moves the cursor into a short field and breaks transfers the same way.
+
+### 4.3 TSO command with paging
+
+```
+String("<command>") ; Enter ; wait 2.5s
+loop up to 60:
+    capture screen
+    drop blank lines, "READY", the "***" marker and the echoed command
+    append the rest to the output
+    if no line matches /^ *\*\*\* *$/ -> done
+    Enter ; wait MVS_PAGE_DELAY
+```
+
+A TSO list writes one screenful, then `***`, and unlocks the keyboard **without a READY prompt**.
+
+### 4.4 Download (IND$FILE GET)
+
+```
+ready()
+Transfer(Direction=receive,"HostFile='<DS(MEM)>'",LocalFile=<path>,Mode=ascii,Cr=remove,Exist=replace)
+```
+
+### 4.5 Upload (IND$FILE PUT)
+
+```
+ready()
+Transfer(Direction=send,"HostFile='<DS(MEM)>'",LocalFile=<path>,Mode=ascii,Cr=remove,Exist=replace)
+```
+
+**Two-phase variant** (default in the plugin):
+
+```
+1. ready(); PUT to <DS(TEMP)>          TEMP = "M" + 6 hex, always 7 chars (PDS members are 1-8)
+2. GET <DS(TEMP)>; compare sha256 with the local file  -> mismatch: DELETE TEMP, fail
+3. if the target exists:
+     RENAME '<DS(MEM)>'  to '<DS(BAK)>'      BAK = "B" + 6 hex
+4. RENAME '<DS(TEMP)>' to '<DS(MEM)>'       fail -> RENAME BAK back (rollback), DELETE TEMP
+5. if a backup was made: DELETE '<DS(BAK)>'
+```
+
+Why the rotate step: **TSO `RENAME` refuses to overwrite**. `RENAME 'DS(A)' 'DS(B)'` where `B`
+exists answers `MEMBER B ALREADY EXISTS` and does nothing (verified on TK4-). Dots are also illegal
+in member names, so `MEM.NEW` is not an option.
+
+Failure window: between steps 3 and 4 the member briefly exists only as `BAK`. A crash there leaves
+`DS(BAK)` and a log entry; the next write of that member will recreate it normally, and the log
+names the leftover backup so it can be deleted by hand.
+
+### 4.6 Logoff (mandatory, on every exit path)
+
+```
+Attn                     # PA1: aborts a pending IND$FILE left by a failed transfer
+Clear ; String("LOGOFF") ; Enter
+sleep 0.3
+verify: a "IEF126I <userid>" line in the host log whose TIMESTAMP >= the time of our logon
+        (fallback, if the log says nothing: screen shows ENTER USERID / TK4 logo, 2 s)
+retry the LOGOFF once if neither signal arrives
+```
+
+Verification details that matter:
+
+- The 8038 `cgi-bin/tasks/syslog` page is a **rolling window**, not an append-only log: counting
+  `IEF126I <user>` lines gives false negatives (old lines scroll out) and the page can be served
+  stale. Compare **times**, not counts, and cache-bust the URL (`?ts=...`).
+- The screen is a poor signal: after LOGOFF the terminal can sit blank for seconds while MVS
+  finishes the logout. Use it only as a fallback.
+- Add an optional `Attn` + `Clear` retry; never `kill -9` the emulator while logged on — that is
+  what strands a userid in `IKT108I … WAITING FOR RECONNECT` (only an IPL clears it).
+
+### 4.8 Waiting: no fixed sleeps
+
+Every wait is either the emulator's own `Wait(n,Unlock)` (host released the keyboard) or a 50 ms
+screen poll with a cap. Fixed `sleep`s are the difference between 14–23 s and ~2 s per command.
+`MVS_PAGE_DELAY` exists as an opt-in settle time after paging and defaults to unset.
+
+### 4.7 Action syntax rules (x3270 family)
+
+| Rule | Evidence |
+|---|---|
+| Action parameters with spaces/parens must be double-quoted | `String("LISTC ENT('HERC01') ALL")` |
+| `Transfer()` option names are case-sensitive (`Direction`, `HostFile`, `LocalFile`, `Mode`) | lowercase → `Missing 'LocalFile' option` |
+| Any `option=value` containing parentheses must be quoted **as a whole** | `"HostFile=DS(MEM)"`; quoting only the value fails |
+| The host dataset name needs TSO quotes inside | `"HostFile='DS(MEM)'"`, else IND$FILE never starts (`Transfer did not start within 30s`) |
+| PDS member names are 1–8 chars, **no dots** | `HELLO.M0TMP` → transfer never starts |
+| `Receive` needs `Exist=replace` when the local file already exists | else `Transfer(): File exists` |
+| After a timed-out transfer the session is mid-DDM; `Attn` then `Clear` before `LOGOFF` | else the device stays attached and the userid is stranded |
+
+## 5. JSON output schemas
+
+```jsonc
+// list
+[ { "kind": "NONVSAM", "name": "HERC01.PRACTICE.JCL" } ]
+
+// members
+[ { "kind": "MEMBER", "name": "HELLO" } ]
+
+// info
+{ "name": "HERC01.PRACTICE.JCL", "recfm": "FB", "lrecl": "80",
+  "blksize": "3120", "dsorg": "PO", "volser": "MVSCAT" }
+
+// write / delete / health
+{ "written": "DS(MEM)", "from": "/path", "bytes": 729 }
+{ "deleted": "DS(MEM)" }
+{ "host": "192.168.1.142", "port": 3270, "user": "HERC01", "model": 4, "status": "ok", "ms": 13000 }
+```
+
+Values are strings where the host reports strings (LRECL/BLKSIZE arrive as text). Consumers must not
+assume numeric types for DCB fields.
+
+## 6. Parser rules (from the captured fixtures)
+
+```
+dataset      ^ *(NONVSAM|ALIAS|CLUSTER|GDG|PATH) +-+ +(\S+) *$
+attrs        line after /--RECFM-LRECL-BLKSIZE-DSORG/:  FB    80    3120    PO
+volume       first non-blank line after /--VOLUMES--/
+members      lines after /--MEMBERS--/ matching ^ *[A-Z$#@][A-Z0-9$#@]{0,7} *$
+```
+
+Do **not** parse `LISTC … ALL` detail blocks: fields wrap past column 80 (`FSEQN---------` /
+`---------0` on the next line). Use the compact form for names and `LISTDS` for attributes.
+
+Also: `LISTC ENT('HERC01') ALL` is a trap — `HERC01` is an **alias** in `SYS1.VMASTCAT`, so the
+report stops at the alias and lists no datasets. Use `LISTC LEVEL('HERC01')`.
+
+## 7. Windows implementation plan (later)
+
+The interface above is deliberately transport-neutral. Two viable backends:
+
+### 7.1 wc3270 / s3270 for Windows — recommended first
+
+- The Windows build of suite3270 ships `wc3270.exe`, `s3270.exe` and `x3270if.exe`, and they speak
+  the **identical** script protocol and action set.
+- Port = re-implement the CLI driver in PowerShell or C#: same action strings, same waits, same
+  parsing. Everything in §4 applies verbatim.
+- Watch for: `Mode=ascii` line endings (`Cr=remove` still right), the `-scriptport` syntax, and
+  console code page for EBCDIC translation (`-charset bracket`).
+
+### 7.2 IBM Personal Communications (PCOMM) — second backend
+
+Needs verification on a real Windows/PCOMM box; the shape is known but the exact API must be pinned
+down there:
+
+- Emulator control: PCOMM's COM automation objects (`PCOMM.autECLPS` for the presentation space,
+  `autECLOIA` for keyboard-lock state, `autECLConnList` for sessions). Rough equivalence:
+  - `String(cmd)` → `autECLPS.SendKeys(cmd)`
+  - `Enter` → `autECLPS.SendKeys("[enter]")`
+  - `Clear` → `autECLPS.SendKeys("[clear]")`
+  - `Attn` → `[attn]` / `ATTN` key
+  - screen scrape → `autECLPS.GetText()` with row/col bounds (PCOMM exposes the same 24/43x80 plane)
+  - keyboard lock → `autECLOIA.WaitForInputReady(timeout)`
+- File transfer: PCOMM does IND$FILE through its own transfer engine, not through `SendKeys`.
+  Two candidate routes: (a) the PCOMM file-transfer API/utility if present on the machine,
+  (b) drive the transfer dialog with `SendKeys` and poll the OIA. Verify before designing further;
+  this is the one genuine unknown in the Windows path.
+- Differences that will bite: PCOMM's presentation space is 24x80 unless the session model is
+  changed; `***` paging behaviour is the same MVS behaviour but the key that pages is the session's
+  own Enter; and error text comes back as OIA messages rather than the emulator's `Transfer(): …`
+  strings, so error mapping must be rewritten.
+
+### 7.3 Contract a backend must satisfy
+
+| Capability | Requirement |
+|---|---|
+| `connect` / `disconnect` | reach HOST:PORT with a 3270 terminal, model 4 by default |
+| `login` | drive userid + password + the TK4- "TSO Applications" panel to READY |
+| `ready` | produce a screen state where a TSO command can be typed and submitted |
+| `command` | type a TSO command, submit, collect paged output |
+| `get` / `put` | IND$FILE transfer of a PDS member as fixed 80-byte records, EBCDIC↔ASCII |
+| `logout` | end the TSO session so the userid is immediately reusable |
+| `console` (optional) | issue MVS console commands out of band |
+| `submit` (optional) | submit a job deck without a TSO session |
+
+Any backend that satisfies the table can back the same Neovim plugin, with the same commands and
+JSON payloads.
+
+## 8. Known gaps (by design, for now)
+
+- No persistent/worker session — every command pays a full logon.
+- No write-safety: `write` replaces unconditionally. The plugin will add a hash guard and a
+  two-phase write (`DS(MEM.NEW)` + `RENAME`), per `../ARCHITECTURE.md`.
+- No spool reading (`QUEUE`/`OUTPUT`) and no `submit`-via-TSO; only the card reader path.
+- Sequence numbers in columns 73–80 are passed through untouched (`keep` policy).

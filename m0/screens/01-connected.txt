@@ -1,0 +1,24 @@
+Terminal   CUU0C0                                                 Date  30.11.26
+                                                                  Time  12:10:49
+                                                                                
+                           ************   ****  *****          ||               
+                           **   **   **    **    **           |||               
+                           **   **   **    **   **           ||||               
+                                **         **  **           || ||               
+        |l      _,,,---,,_      **         ** **           ||  ||               
+ ZZZzz /,'.-'`'    -.  ;-;;,    **         ****           ||   ||               
+      |,4-  ) )-,_. ,( (  ''-'  **         *****         ||    ||               
+     '---''(_/--'  `-')_)       **         **  **       ||     ||    |||||||||| 
+                                **         **   **      |||||||||||             
+       The MVS 3.8j             **         **    **            ||               
+     Tur(n)key System           **         **     **           ||               
+                              ******      ****     ***       ||||||             
+                                                                                
+            TK3 created by Volker Bandke       vbandke@bsp-gmbh.com             
+            TK4- update by Juergen Winkelmann  winkelmann@id.ethz.ch            
+                     see TK4-.CREDITS for complete credits                      
+                                                                                
+                              MVS 3.8j Level 8505                               
+                                                                                
+Logon ===>                                                                      
+                                                            RUNNING  TK4-       

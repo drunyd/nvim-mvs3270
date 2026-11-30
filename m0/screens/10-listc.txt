@@ -1,0 +1,43 @@
+LISTC ENT('HERC02') ALL                                                         
+ ALIAS --------- HERC02                                                         
+      IN-CAT --- SYS1.VMASTCAT                                                  
+      HISTORY                                                                   
+        RELEASE----------------2                                                
+      ASSOCIATIONS                                                              
+        USERCAT--SYS1.UCAT.TSO                                                  
+ READY                                                                          
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                

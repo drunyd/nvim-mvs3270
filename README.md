@@ -1,0 +1,192 @@
+# nvim-mvs3270
+
+Edit MVS datasets from Neovim. Browses a catalog with mainframe-style masks, opens PDS members as
+buffers, writes them back over **IND$FILE**, submits JCL and shows operator/job messages — all
+through an `s3270`-family 3270 emulator, with no software to install on the mainframe.
+
+Built and tested against **TK4- (MVS 3.8j under Hercules)** with `c3270`/`s3270` 4.5. The 3270 side
+is behind a small documented interface, so a Windows/PCOMM backend (or a real z/OS system) can be
+added without touching the plugin (`docs/CLI.md` §7).
+
+## Features
+
+- `:MvsList` — pick a dataset, then a member, and it opens in a buffer.
+- Masks in the way you expect on a mainframe: `HERC01.*.JCL`, `HERC01.T*`, `HERC01.*.AS?`.
+- `:w` uploads the buffer: sha256 conflict guard, verified two-phase write (temp member → verify →
+  rotate → `RENAME`), local backup of what it replaced.
+- `:MvsDiff` compares the buffer with the host copy; `:MvsWrite!` forces when you mean it.
+- `:MvsMessages` — when an upload/download fails, the last screen, the command and the host console
+  tail are one command away.
+- `:MvsTso`, `:MvsSubmit` (3505 card reader), `:MvsConsole` (Hercules HTTP console).
+- Per-folder `.mvs3270` config: which machine, which userid, which password, which mask.
+- `bin/mvs` also works standalone from the shell (same JSON interface the plugin uses).
+
+## Requirements
+
+| | |
+|---|---|
+| Neovim | 0.10+ (`vim.system`, `vim.ui.select`) |
+| 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Debian/Ubuntu `s3270`, Arch `x3270`/`s3270` |
+| Shell | `bash` (the `bin/mvs` CLI), `curl` (for console messages) |
+| Host | anything with IND$FILE and TSO; developed against TK4- 3.8j |
+
+Check with `:MvsHealth` — it reports `s3270 not found in PATH` rather than failing silently.
+
+## Install
+
+```lua
+-- lazy.nvim
+{
+  "youruser/nvim-mvs3270",
+  config = function()
+    require("mvs3270").setup({})     -- everything can also come from .mvs3270
+  end,
+}
+```
+
+Developing locally, point lazy at the checkout instead:
+
+```lua
+{ dir = "~/projects/mainframe/nvim-mvs3270", name = "nvim-mvs3270", dev = true }
+```
+
+## Quick start
+
+```lua
+require("mvs3270").setup({
+  host = "192.168.1.142",
+  user = "HERC01",
+  -- pass = "..."            -- or get prompted, or use .mvs3270
+})
+```
+
+```
+:MvsList HERC01.*.JCL       " pick dataset -> member
+  ... edit ...
+:w                          " hash-guarded, two-phase upload
+:MvsMessages                " if anything went wrong
+```
+
+## Project configuration — `.mvs3270`
+
+Put a `.mvs3270` file in a project folder; the plugin walks up from the working directory (like
+`.editorconfig`) and applies the nearest one, so each project can point at a different machine and
+account without touching your Neovim config.
+
+```ini
+backend   = scriptport      # only c3270/s3270 today; pcomm planned
+host      = 192.168.1.142
+port      = 3270
+http      = 8038
+model     = 4
+user      = HERC01
+mask      = HERC01.*.JCL
+pass      = secret          # or pass_env = MVS_PASS, or pass_cmd = pass show mvs/herc01
+two_phase = true
+backup    = true
+```
+
+Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
+[`.mvs3270.example`](.mvs3270.example) to start.
+
+**Credentials:** `.mvs3270` may contain the password, which is why it is **gitignored by default**.
+If you want the file in the repository, use `pass_env` or `pass_cmd` and keep the secret elsewhere.
+
+`:MvsConfig` shows the effective values and which file supplied them; `:MvsReload` re-reads it.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `:MvsList [mask]` | dataset picker → member picker → opens a buffer |
+| `:MvsEdit DS(MEMBER)` | open a member directly |
+| `:MvsWrite` / `:w` | upload: conflict guard + two-phase + backup |
+| `:MvsWrite!` | upload ignoring the conflict guard |
+| `:MvsDiff` | unified diff of buffer vs host copy |
+| `:MvsMessages` | diagnostics of the last operation + host console tail |
+| `:MvsInfo DS` | RECFM / LRECL / BLKSIZE / DSORG / volume |
+| `:MvsDelete DS(MEMBER)` | delete a member |
+| `:MvsTso "CMD"` | run a TSO command, output in a scratch window |
+| `:MvsSubmit [file]` | submit a JCL deck through the 3505 card reader |
+| `:MvsConsole "/d a,l"` | MVS console command via the Hercules HTTP console |
+| `:MvsConfig` | effective configuration and its source |
+| `:MvsReload` | re-read `.mvs3270` |
+| `:MvsHealth` | connection/logon check |
+
+## Masks
+
+`*` matches any run of characters (dots included), `%` and `?` match one character. The mask must
+start with a literal qualifier (`HERC01...`). This is broader than TSO's own `LISTC`, which only
+accepts `*` as a whole qualifier — the CLI lists the literal prefix and filters locally.
+
+## Write safety
+
+1. `:MvsEdit` records the sha256 of what it downloaded (`b:mvs.sha`).
+2. `:w` re-reads the host copy; if it changed, the write is refused (`:MvsDiff` / `:MvsWrite!`).
+3. The host version is copied to `~/.cache/mvs3270/backups/<host>/<user>/` before anything is written.
+4. Upload goes to a temp member (`M`+6 hex), is read back and **byte-verified**, then the old member is
+   rotated to `B`+6 hex, the temp is `RENAME`d in, and the backup is deleted. A failed rename rolls
+   back. (TSO `RENAME` refuses to overwrite, hence the rotation.)
+
+## Diagnostics
+
+Every failed operation writes `~/.cache/mvs3270/last.log`: the command, the error, a snapshot of the
+final 3270 screen (which panel did it die on) and the last host console messages. In Neovim:
+`:MvsMessages`; from the shell: `bin/mvs log`.
+
+## The `bin/mvs` CLI
+
+The plugin is a thin layer over it — useful on its own, and the documented contract for other
+backends:
+
+```sh
+bin/mvs health | list [mask] | members DS | info DS
+bin/mvs read 'DS(MEM)' [file] | write 'DS(MEM)' file [--expect-hash H] [--two-phase] [--force]
+bin/mvs hash 'DS(MEM)' | delete 'DS(MEM)'
+bin/mvs tso "CMD" | submit deck.jcl | console "/d a,l" | log [lines]
+--json on every command, --config FILE for a project file
+```
+
+One command = one emulator session (logon → work → verified logoff), ~2 s each. The full interface,
+the exact action sequences and the platform gotchas are in [`docs/CLI.md`](docs/CLI.md).
+
+## How it works, briefly
+
+MVS 3.8j under TK4- has no TCP/IP stack, so there is no FTP/zOSMF surface: the 3270 session *is* the
+API. TSO commands produce the metadata (screen-scraped, with paging), and file movement is IND$FILE
+driven through the emulator's `Transfer()` action. TK4- ships IND$FILE, so nothing has to be installed
+on the host. Design notes, measured timings and every trap hit on the way are in
+[`ARCHITECTURE.md`](ARCHITECTURE.md) and [`m0/NOTES.md`](m0/NOTES.md).
+
+## Tests
+
+The tests run headless against a **real** host and create/delete temporary members:
+
+```sh
+export MVS_PASS=...            # TSO password
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/smoke.lua     # API: list/read/write/delete
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/buffer.lua    # edit -> :write -> read back
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/safety.lua    # hash guard, conflict, messages
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/safety2.lua   # buffer-level guard, force, diff
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/project.lua   # .mvs3270 + mask search
+```
+
+## Layout
+
+```
+plugin/mvs3270.lua      command registration
+lua/mvs3270/init.lua    config, API, buffers, pickers
+lua/mvs3270/cli.lua     bin/mvs --json subprocess wrapper
+lua/mvs3270/buf.lua     member buffers (mvs://, filetype, :w via acwrite)
+lua/mvs3270/project.lua .mvs3270 discovery/parsing
+bin/mvs, lib/session.sh the CLI and the 3270 session primitives
+doc/mvs3270.txt         :help mvs3270
+docs/CLI.md             interface spec + backend/Windows plan
+ARCHITECTURE.md         design, decisions, roadmap
+m0/                     protocol research: spike script, notes, captured screens
+test/                   headless tests against a live host
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

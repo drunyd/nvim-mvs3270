@@ -1,0 +1,43 @@
+                                                                                
+ READY                                                                          
+LISTDS 'HERC01.PRACTICE.JCL'                                                    
+ HERC01.PRACTICE.JCL                                                            
+ --RECFM-LRECL-BLKSIZE-DSORG                                                    
+   FB    80    3120    PO                                                       
+ --VOLUMES--                                                                    
+   MVSCAT                                                                       
+ READY                                                                          
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                

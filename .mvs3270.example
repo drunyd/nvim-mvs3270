@@ -1,0 +1,19 @@
+# Copy to `.mvs3270` in a project folder (it is gitignored by default).
+# The nearest file walking up from the working directory wins.
+# Keys not set here fall back to require("mvs3270").setup({...}) and defaults.
+
+backend   = scriptport      # only the c3270/s3270 backend exists today; pcomm is planned
+host      = 192.168.1.142
+port      = 3270
+http      = 8038            # Hercules HTTP console (console commands, job messages)
+model     = 4               # 3270 model: 2=80x24, 3=80x32, 4=80x43, 5=132x27
+user      = HERC01
+mask      = HERC01.*.JCL    # default for :MvsList
+
+# Credentials: use exactly one of the three.
+pass      = secret          # simplest; keep this file out of git (it is gitignored)
+# pass_env = MVS_PASS       # take it from an environment variable
+# pass_cmd = pass show mvs/herc01   # run a command; first line is the password
+
+two_phase = true            # upload to a temp member, verify, then rotate/RENAME
+backup    = true            # keep a copy of the host version before overwriting

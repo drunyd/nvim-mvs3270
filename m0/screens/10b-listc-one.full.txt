@@ -1,0 +1,9 @@
+ NONVSAM ------- HERC01.PRACTICE.JCL
+      IN-CAT --- SYS1.UCAT.TSO
+      HISTORY
+        OWNER-IDENT-------(NULL)     CREATION----------26.333
+        RELEASE----------------2     EXPIRATION--------00.000
+      VOLUMES
+        VOLSER------------MVSCAT     DEVTYPE------X'3010200F'     FSEQN---------
+---------0
+      ASSOCIATIONS--------(NULL)

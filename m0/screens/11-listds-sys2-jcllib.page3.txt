@@ -1,0 +1,43 @@
+   SPZAP003                                                                     
+   TAPEMAP                                                                      
+   TESTALG                                                                      
+   TESTCOB                                                                      
+   TESTFORT                                                                     
+   TESTGCC                                                                      
+   TESTPL1                                                                      
+   TESTRPG                                                                      
+   TESTSIMU                                                                     
+   TESTSORT                                                                     
+   TSOBATCH                                                                     
+   TSUPDATE                                                                     
+   UCATMVS                                                                      
+   XMIT370P                                                                     
+   ZAPDSCB                                                                      
+ READY                                                                          
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
