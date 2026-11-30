@@ -61,6 +61,12 @@ function M.info(buf)
   return vim.b[buf or 0].mvs
 end
 
+--- vim.b[...] hands back a copy, so mutations to the table have to be written back.
+function M.update(buf, info)
+  vim.b[buf or 0].mvs = info
+  return info
+end
+
 function M.spec_of(buf)
   local info = M.info(buf)
   return info and info.spec or nil

@@ -40,9 +40,17 @@ vim.cmd("write")
 wait(90000, function() return not vim.api.nvim_get_option_value("modified", { buf = b }) end)
 print("modified after :write: " .. tostring(vim.api.nvim_get_option_value("modified", { buf = b })))
 
+-- regression: a second edit + :w must not conflict (the recorded hash has to persist)
+vim.api.nvim_buf_set_lines(b, 2, 2, false, { "//* SECOND EDIT" })
+vim.api.nvim_set_option_value("modified", true, { buf = b })
+vim.cmd("write")
+vim.wait(90000, function() return not vim.api.nvim_get_option_value("modified", { buf = b }) end, 100)
+print("second :write ok : " .. tostring(not vim.api.nvim_get_option_value("modified", { buf = b })))
+
 local back = run(function(cb) mvs.read(spec, cb) end)
-print("read back: " .. tostring(back and #back) .. " lines; has marker: " ..
-      tostring(back and table.concat(back, "\n"):find("LINE ADDED IN NVIM", 1, true) ~= nil))
+print("read back: " .. tostring(back and #back) .. " lines; has markers: " ..
+      tostring(back and (table.concat(back, "\n"):find("LINE ADDED IN NVIM", 1, true) ~= nil
+        and table.concat(back, "\n"):find("SECOND EDIT", 1, true) ~= nil)))
 
 run(function(cb) mvs.delete(spec, cb) end)
 vim.cmd("qa!")

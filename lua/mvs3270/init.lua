@@ -301,17 +301,40 @@ function M.write_buffer(b, force)
     return notify("current buffer is not an MVS member", vim.log.levels.WARN)
   end
   local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  local mine = M.hash(lines)
+
+  -- A conflict (exit 6) is not always a real disagreement: an earlier write may have
+  -- landed the same content while the recorded hash stayed stale. In that case the
+  -- host already holds exactly this buffer, so finish the write as a no-op instead of
+  -- nagging the user with :MvsDiff on identical files.
+  local function resolve_conflict(err)
+    M.read(info.spec, function(remote, rerr)
+      if remote and M.hash(remote) == mine then
+        info.sha = mine
+        info.error = nil
+        buf.update(b, info)                      -- vim.b copies: persist the hash
+        vim.api.nvim_buf_set_option(b, "modified", false)
+        notify(("%s already matches the buffer (host was updated elsewhere)"):format(info.spec))
+        return
+      end
+      info.error = err or rerr
+      err_hint(("write refused: %s"):format(err or rerr or "conflict"), 6)
+    end)
+  end
+
   M.write(info.spec, lines, {
     expect = force and nil or info.sha,
     force = force,
     two_phase = M.config.two_phase,
   }, function(res, err, code)
     if not res then
+      if code == 6 and not force then return resolve_conflict(err) end
       info.error = err
       return err_hint(("write failed: %s"):format(err or code), code)
     end
     info.sha = res.sha256
     info.error = nil
+    buf.update(b, info)                          -- persists across the next :w
     vim.api.nvim_buf_set_option(b, "modified", false)
     notify(("wrote %s (%d bytes, %s)"):format(info.spec, res.bytes or -1, res.mode or "direct"))
   end)
@@ -331,7 +354,7 @@ function M.diff_buffer(b)
     if okd and d and d ~= "" then
       vim.list_extend(out, vim.split(d, "\n", { plain = true }))
     else
-      table.insert(out, "(no differences)")
+      table.insert(out, "(no differences - the buffer is identical to the host copy)")
     end
     local db = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(db, 0, -1, false, out)

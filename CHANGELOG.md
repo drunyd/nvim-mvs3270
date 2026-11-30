@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.3
+
+- **Fixed: a successful write left the recorded hash stale.** `vim.b[buf].mvs` hands back a copy, so
+  `info.sha = ...` never persisted. The next `:w` then compared the host against the *original* hash
+  and reported a conflict even though the content matched — with `:MvsDiff` correctly showing
+  "(no differences)". The hash is now written back (`buf.update`), and a conflict whose host copy
+  already equals the buffer is resolved as "already matches the buffer" instead of nagging.
+- `:MvsDiff` says "(no differences - the buffer is identical to the host copy)".
+- `test/buffer.lua` covers the second-write-after-success case.
+
 ## 0.2.2
 
 - `.mvs3270` is now discovered from the **current buffer's directory**, not only from the working
