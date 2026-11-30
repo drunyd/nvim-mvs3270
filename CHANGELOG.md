@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4
+
+- **`:MvsDiff` was reporting "no differences" for every diff.** It used
+  `vim.diff(a, b, {result_type="unified", ctx=3})`, and `ctx` is an invalid option for that call, so
+  the pcall failed — and the failure branch printed the same text as "identical". The diff is now
+  produced with `diff -u` (works everywhere, gives real context), the buffer header shows both
+  sha256 values, and a failure says `(diff failed: …)` instead of pretending the files match.
+- `diff_buffer(buf, cb)` hands the scratch buffer to a callback (the read is async), which makes it
+  testable.
+- New `test/diff.lua`: identical content must say so, differing content must contain a hunk, the added
+  line and the removed line.
+
 ## 0.2.3
 
 - **Fixed: a successful write left the recorded hash stale.** `vim.b[buf].mvs` hands back a copy, so

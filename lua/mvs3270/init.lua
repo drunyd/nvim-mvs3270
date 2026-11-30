@@ -340,26 +340,61 @@ function M.write_buffer(b, force)
   end)
 end
 
+--- Unified diff of two texts via `diff -u` (vim.diff rejects the ctx option, and a
+--- rejected pcall used to be reported as "no differences"). Returns text, or nil+err.
+local function unified_diff(a_text, b_text, label_a, label_b)
+  local function to_lines(t)
+    local l = vim.split(t, "\n", { plain = true })
+    if l[#l] == "" then table.remove(l) end
+    return l
+  end
+  local fa, fb = vim.fn.tempname(), vim.fn.tempname()
+  vim.fn.writefile(to_lines(a_text), fa)
+  vim.fn.writefile(to_lines(b_text), fb)
+  local res = vim.system({ "diff", "-u", "--label", label_a, "--label", label_b, fa, fb },
+    { text = true }):wait()
+  vim.fn.delete(fa); vim.fn.delete(fb)
+  if res.code == 0 then return "" end
+  if res.code == 1 then return res.stdout or "" end
+  return nil, (res.stderr or "diff failed"):gsub("%s+$", "")
+end
+
 --- Show a unified diff between the buffer and the host copy.
-function M.diff_buffer(b)
+--- cb(buf) is called with the scratch buffer once it exists (the read is async).
+function M.diff_buffer(b, cb)
   b = b or vim.api.nvim_get_current_buf()
   local info = buf.info(b)
   if not info then return notify("not an MVS member", vim.log.levels.WARN) end
   local mine = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+  local mine_sha = M.hash(mine)
   M.read(info.spec, function(remote, err, code)
     if not remote then return err_hint(("cannot read %s: %s"):format(info.spec, err or code), code) end
-    local okd, d = pcall(vim.diff, table.concat(remote, "\n"), table.concat(mine, "\n"),
-      { result_type = "unified", ctx = 3 })
-    local out = { ("--- host: %s"):format(info.spec), ("+++ buffer: %s"):format(info.spec) }
-    if okd and d and d ~= "" then
-      vim.list_extend(out, vim.split(d, "\n", { plain = true }))
+    local host_sha = M.hash(remote)
+    local out = {
+      ("--- host   %s"):format(info.spec),
+      ("+++ buffer %s"):format(info.spec),
+      ("# sha256 host=%s buffer=%s"):format(host_sha:sub(1, 12), mine_sha:sub(1, 12)),
+    }
+    if host_sha == mine_sha then
+      table.insert(out, "")
+      table.insert(out, "(no differences - the host copy is byte-identical to the buffer)")
     else
-      table.insert(out, "(no differences - the buffer is identical to the host copy)")
+      local d, derr = unified_diff(table.concat(remote, "\n"), table.concat(mine, "\n"),
+        "host " .. host_sha:sub(1, 12), "buffer " .. mine_sha:sub(1, 12))
+      if d == nil then
+        table.insert(out, "")
+        table.insert(out, ("(diff failed: %s)"):format(derr))
+        table.insert(out, "  host and buffer differ (see the sha256 lines above)")
+      else
+        table.insert(out, "")
+        vim.list_extend(out, vim.split(d:gsub("%s+$", ""), "\n", { plain = true }))
+      end
     end
     local db = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(db, 0, -1, false, out)
     vim.bo[db].filetype = "diff"
-    vim.api.nvim_open_win(db, true, { split = "below", height = 14 })
+    vim.api.nvim_open_win(db, true, { split = "below", height = math.min(#out + 1, 20) })
+    if cb then cb(db) end
   end)
 end
 
