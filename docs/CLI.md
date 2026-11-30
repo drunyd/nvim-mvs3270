@@ -134,10 +134,28 @@ String("<userid>") ; Enter ; wait 2s
 if screen contains "PASSWORD": String("<password>") ; Enter ; wait 3s
 if screen contains "PASSWORD NOT AUTHORIZED"      -> error 3 (auth)
 if screen contains "IN USE"                       -> error 3 (stranded session)
-loop up to 8x: if screen contains "TSO Applications" break else Enter ; wait 2s
-if no "TSO Applications"                          -> error 4
+loop up to 8x:
+    if screen contains "TSO Applications"  -> done
+    if screen is a failure panel (below)   -> abort with exit 3, do NOT press Enter
+    if two Enters produced no screen change -> abort with exit 4
+    Enter ; wait 0.4s
 PF(3)                                             -> TSO READY
 ```
+
+**Never press Enter on a failure panel.** TSO counts logon attempts; a blind Enter loop turns a
+wrong password or an `IN USE` state into `IKJ605I TSOLOGON TERMINATED. TOO MANY ATTEMPTS` and the
+userid becomes unusable until it is cleared. The panels to abort on:
+
+| screen contains | meaning | exit |
+|---|---|---|
+| `PASSWORD NOT AUTHORIZED`, `NOT AUTHORIZED TO USE TSO` | wrong password / RAKF denies | 3 |
+| `IN USE`, `IKJ606I` | stranded session for that userid | 3 |
+| `TOO MANY ATTEMPTS`, `IKJ605I` | userid locked by repeated attempts | 3 |
+| `LOGON REJECTED`, `IKJ56425I` | logon refused | 3 |
+| `ENTER LOGON OR LOGOFF` | TSO dropped back to the prompt | 3 |
+
+If logon never succeeded, the CLI still disconnects but **skips** `LOGOFF` and its verification —
+there is no session to end and no `IEF126I` line will ever appear.
 
 Note: the TSO Applications panel **pre-fills `Option ===> 1`**; pressing Enter on it launches RFE.
 Detect the panel by its title and never press Enter there.

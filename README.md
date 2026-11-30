@@ -128,6 +128,16 @@ accepts `*` as a whole qualifier — the CLI lists the literal prefix and filter
    rotated to `B`+6 hex, the temp is `RENAME`d in, and the backup is deleted. A failed rename rolls
    back. (TSO `RENAME` refuses to overwrite, hence the rotation.)
 
+## When logon fails
+
+`:MvsHealth` and every command report the host's own words — `password rejected`, `userid IN USE
+(stranded session - needs an IPL)`, `too many logon attempts`. The CLI stops at the first failure
+panel instead of pressing Enter, because TSO counts those attempts and will otherwise lock the
+userid (`IKJ605I … TOO MANY ATTEMPTS`).
+
+If a logon did *not* happen, the plugin still disconnects, but skips `LOGOFF` — there is nothing to
+log off, and no "may still be logged on" warning is issued.
+
 ## Diagnostics
 
 Every failed operation writes `~/.cache/mvs3270/last.log`: the command, the error, a snapshot of the

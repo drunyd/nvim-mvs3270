@@ -106,7 +106,8 @@ cmd_health() {
   need_pass
   local t0 status=ok
   t0=$(date +%s)
-  mvs_login || { status="login-failed"; }
+  local lrc=0
+  mvs_login || { lrc=$?; status="login-failed"; }
   local dt=$(( $(date +%s) - t0 ))
   if [ "$JSON" = 1 ]; then
     printf '{"host":"%s","port":%s,"user":"%s","model":%s,"status":"%s","ms":%s}\n' \
@@ -114,7 +115,7 @@ cmd_health() {
   else
     echo "$MVS_USER@$MVS_HOST:$MVS_PORT model $MVS_MODEL: $status (${dt}s)"
   fi
-  [ "$status" = ok ] || exit 4
+  [ "$status" = ok ] || exit "${lrc:-4}"
 }
 
 # TSO LISTC accepts "*" only as a complete qualifier ("HERC01.*.JCL" works,

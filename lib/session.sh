@@ -29,6 +29,7 @@ MVS_MODEL=${MVS_MODEL:-4}
 _mvs_pid=""
 _mvs_port=""
 _mvs_started=0
+_mvs_logged_on=0
 
 # ---------------------------------------------------------------- diagnostics
 # Every failed run leaves a self-contained report here: the command, the error text,
@@ -149,53 +150,90 @@ session_stop() {
   [ -n "$_mvs_pid" ] && { sleep 0.1; kill "$_mvs_pid" 2>/dev/null; }
   [ -n "${MVS_OUT:-}" ] && rm -f "$MVS_OUT" "$MVS_OUT.f" 2>/dev/null
   _mvs_started=0
+_mvs_logged_on=0
   return 0
 }
 
 # ---------------------------------------------------------------- logon/logoff
+# Panels that mean "stop now": pressing Enter on these just burns logon attempts,
+# and TSO counts them - enough of them and the userid is locked with
+# "IKJ605I TSOLOGON TERMINATED. TOO MANY ATTEMPTS".
+_login_fatal() {
+  local s; s=$(scrn)
+  case "$s" in
+    *"TOO MANY ATTEMPTS"*|*"IKJ605I"*)
+      MVS_LAST_ERROR="too many logon attempts - TSO terminated logon processing for $MVS_USER"; return 3 ;;
+    *"IN USE"*|*"IKJ606I"*)
+      MVS_LAST_ERROR="userid $MVS_USER is IN USE (stranded session - needs an IPL)"; return 3 ;;
+    *"PASSWORD NOT AUTHORIZED"*|*"NOT AUTHORIZED TO USE TSO"*|*"NOT AUTHORIZED"*)
+      MVS_LAST_ERROR="authentication failed for $MVS_USER (password rejected)"; return 3 ;;
+    *"LOGON REJECTED"*|*"IKJ56425I"*)
+      MVS_LAST_ERROR="logon rejected for $MVS_USER"; return 3 ;;
+    *"ENTER LOGON OR LOGOFF"*)
+      MVS_LAST_ERROR="TSO dropped back to the logon prompt - logon failed"; return 3 ;;
+  esac
+  return 0
+}
+
+_login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
+  echo "$MVS_LAST_ERROR" >&2
+  mvs_diag "logon failed: $MVS_LAST_ERROR"
+  return "$1"
+}
+
 mvs_login() {
   [ "$_mvs_started" = 1 ] && return 0
   session_start || return 4
   _mvs_started=1
+  MVS_LAST_ERROR=""
+  local rc
 
   act Clear
   _wait_pat "IKJ56700A|Logon|ENTER USERID" 5000 || true
+
   act "String(\"$MVS_USER\")"; act Enter
-  _wait_pat "PASSWORD|TSO Applications|LOGON REJECTED" 8000 || true
+  _wait_pat "PASSWORD|TSO Applications|IKJ|Welcome" 8000 || true
+  _login_fatal; rc=$?
+  if [ "$rc" != 0 ]; then _login_bail "$rc"; return $?; fi
 
   if scrn | grep -q "PASSWORD"; then
     act "String(\"$MVS_PASS\")"; act Enter
-    # after the password the host shows the welcome banner, which matches none of the
-    # interesting patterns -- settle briefly instead of waiting for them
-    _wait_pat "Welcome|BROADCAST|IKJ|TSO Applications|NOT AUTHORIZED|IN USE" 3000 || true
+    # wait for a meaningful panel instead of blindly sleeping
+    _wait_pat "TSO Applications|Welcome to the TSO|BROADCAST|NOT AUTHORIZED|IN USE|LOGON REJECTED|TOO MANY|ENTER LOGON|IKJ56410I" 8000 || true
+    _login_fatal; rc=$?
+  if [ "$rc" != 0 ]; then _login_bail "$rc"; return $?; fi
   fi
 
-  if scrn | grep -qiE "PASSWORD NOT AUTHORIZED|NOT AUTHORIZED"; then
-    echo "authentication failed for $MVS_USER" >&2; return 3
-  fi
-  if scrn | grep -qi "IN USE"; then
-    echo "userid $MVS_USER is IN USE (stranded session - needs an IPL)" >&2; return 3
-  fi
-
-  # Welcome banner / fortune cookie / broadcast panels: Enter through them.
-  # The TSO Applications panel pre-fills Option=1, so never Enter once it is on screen.
-  local i=0
-  while [ "$i" -lt 25 ]; do
+  # Welcome banner / fortune cookie / broadcast panels: Enter through them, but never
+  # blindly - abort on a fatal panel or when two Enters produce no change at all.
+  local i=0 prev="" same=0 cur
+  while [ "$i" -lt 8 ]; do
     scrn | grep -q "TSO Applications" && break
+    _login_fatal; rc=$?
+  if [ "$rc" != 0 ]; then _login_bail "$rc"; return $?; fi
+    cur=$(scrn)
+    if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then same=$((same + 1)); else same=0; fi
+    if [ "$same" -ge 2 ]; then
+      MVS_LAST_ERROR="unexpected screen during logon (no progress after 3 Enters)"
+      _login_bail 4; return $?
+    fi
+    prev="$cur"
     act Enter
-    sleep 0.25
+    sleep 0.4
     i=$((i + 1))
   done
   if ! scrn | grep -q "TSO Applications"; then
-    echo "did not reach the TSO Applications menu" >&2; return 4
+    MVS_LAST_ERROR="did not reach the TSO Applications menu"
+    _login_bail 4; return $?
   fi
 
   _mvs_login_ts=$(date +%H.%M.%S)
   act 'PF(3)'
   if ! _wait_pat "READY" 5000; then
     act 'PF(3)'
-    _wait_pat "READY" 5000 || { echo "did not reach TSO READY" >&2; return 4; }
+    _wait_pat "READY" 5000 || { MVS_LAST_ERROR="did not reach TSO READY"; _login_bail 4; return $?; }
   fi
+  _mvs_logged_on=1
   return 0
 }
 
@@ -223,6 +261,14 @@ _verify_logoff_log() { # poll the host log, up to ~6 s
 
 mvs_logoff() {
   [ "$_mvs_started" = 1 ] || return 0
+  # nothing was established (failed logon): there is no session to end, and no
+  # LOGGED OFF line will ever appear - don't pretend to verify one.
+  if [ "${_mvs_logged_on:-0}" != 1 ]; then
+    _vlog "no TSO session was established - skipping logoff"
+    act Clear; sleep 0.1
+    _mvs_started=1
+    return 0
+  fi
   local ok=0
 
   act Attn                     # abort a pending IND$FILE, if any
@@ -245,6 +291,7 @@ mvs_logoff() {
     fi
   fi
 
+  _mvs_logged_on=0
   if [ "$ok" = 1 ]; then _vlog "logoff confirmed"
   else echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
   fi
