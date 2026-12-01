@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.2
+
+PowerShell CLI fixes — found by actually running it (portable `pwsh` 7 on Linux) against a live
+TK4- host, which is now part of the test routine:
+
+- Fixed a **parse error** (`$params = @{ a = 1, b = 2 }` — hashtable literals need `;`/newlines).
+- `[CmdletBinding()] param()` rejected positional arguments (`mvs.ps1 health`); removed.
+- `Join-Path $env:TEMP` failed where `TEMP` is unset; the cache directory is now resolved
+  portably (`MVS_CACHE` → `LOCALAPPDATA` → `TEMP` → `[IO.Path]::GetTempPath()`).
+- `Start-Process -WindowStyle Hidden` is Windows-only; splatted conditionally.
+- **Script protocol**: one TCP connection **per action**, like `x3270if`. Holding a socket open
+  desynchronised the stream, so the second action found the port closed.
+- `switch -Regex` executes *every* matching clause, so `--json` also matched the `-` catch-all and
+  was reported as an unknown option; replaced with an `if/elseif` chain.
+- Wildcard→regex conversion produced a pattern that matched nothing (`HERC01.*.JCL` returned no
+  datasets); rebuilt character by character.
+- Attach mode: `Start-Logon` checked the attach flag *before* attaching, so it ran the worker logon
+  sequence against a borrowed session.
+- `delete` treated `**MEMBER x NOT DELETED` as success (both CLIs); the check is now positive
+  (`MEMBER … DELETED`) **and** negative (`NOT DELETED|NOT FOUND|LASTCC=n`).
+
+Verified under `pwsh` 7 against TK4-: `health` (worker + attach), `list` with masks, `members`,
+`info`, `read` (LF output), `write --two-phase`, sha256 parity with the bash CLI, conflict exit 6,
+`delete` success/failure exit codes, `tso`, `console`, `submit` (job ran), `log`, `--config`.
+
 ## 0.3.1
 
 - **3270-only connections.** The Hercules HTTP console (8038) is now genuinely optional: it is probed

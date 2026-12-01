@@ -14,32 +14,44 @@
 $ErrorActionPreference = 'Stop'
 
 # ------------------------------------------------------------------ state
+# Values are computed first: `Key = if (...) {...}` is not portable across PowerShell
+# versions inside a hashtable literal.
+$cfgHost   = '192.168.1.142'; if ($env:MVS_HOST)   { $cfgHost = $env:MVS_HOST }
+$cfgPort   = 3270;            if ($env:MVS_PORT)   { $cfgPort = [int]$env:MVS_PORT }
+$cfgHttp   = 8038;            if ($env:MVS_HTTP)   { $cfgHttp = [int]$env:MVS_HTTP }
+$cfgUser   = 'HERC01';        if ($env:MVS_USER)   { $cfgUser = $env:MVS_USER }
+$cfgPass   = '';              if ($env:MVS_PASS)   { $cfgPass = $env:MVS_PASS }
+$cfgModel  = 4;               if ($env:MVS_MODEL)  { $cfgModel = [int]$env:MVS_MODEL }
+$cfgEmu    = 's3270';         if ($env:MVS_EMULATOR) { $cfgEmu = $env:MVS_EMULATOR }
+$cfgAttach = 0;               if ($env:MVS_ATTACH) { $cfgAttach = [int]$env:MVS_ATTACH }
+$cfgLogN   = 400;             if ($env:MVS_LOG_LINES) { $cfgLogN = [int]$env:MVS_LOG_LINES }
+$cfgCheck  = 'auto';          if ($env:MVS_HTTP_CHECK) { $cfgCheck = $env:MVS_HTTP_CHECK }
+$cfgCache = $null
+if ($env:MVS_CACHE) { $cfgCache = $env:MVS_CACHE }
+elseif ($env:LOCALAPPDATA) { $cfgCache = Join-Path $env:LOCALAPPDATA 'mvs3270' }
+elseif ($env:TEMP) { $cfgCache = Join-Path $env:TEMP 'mvs3270' }
+else { $cfgCache = Join-Path ([IO.Path]::GetTempPath()) 'mvs3270' }
+
 $script:S = @{
-    Host       = if ($env:MVS_HOST) { $env:MVS_HOST } else { '192.168.1.142' }
-    Port       = if ($env:MVS_PORT) { [int]$env:MVS_PORT } else { 3270 }
-    Http       = if ($env:MVS_HTTP) { [int]$env:MVS_HTTP } else { 8038 }
-    User       = if ($env:MVS_USER) { $env:MVS_USER } else { 'HERC01' }
-    Pass       = if ($env:MVS_PASS) { $env:MVS_PASS } else { '' }
-    Model      = if ($env:MVS_MODEL) { [int]$env:MVS_MODEL } else { 4 }
-    Emulator   = if ($env:MVS_EMULATOR) { $env:MVS_EMULATOR } else { 's3270' }
-    Attach     = if ($env:MVS_ATTACH) { [int]$env:MVS_ATTACH } else { 0 }
-    LogLines   = if ($env:MVS_LOG_LINES) { [int]$env:MVS_LOG_LINES } else { 400 }
+    Host       = $cfgHost
+    Port       = $cfgPort
+    Http       = $cfgHttp
+    User       = $cfgUser
+    Pass       = $cfgPass
+    Model      = $cfgModel
+    Emulator   = $cfgEmu
+    Attach     = $cfgAttach
+    LogLines   = $cfgLogN
+    HttpCheck  = $cfgCheck
+    HttpState  = ''
     Verbose    = ($env:MVS_VERBOSE -eq '1')
     Quiet      = ($env:MVS_QUIET -eq '1')
-    CacheDir   = if ($env:MVS_CACHE) { $env:MVS_CACHE }
-                 elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'mvs3270' }
-                 else { Join-Path $env:TEMP 'mvs3270' }
-    Tcp        = $null
-    Stream     = $null
-    Reader     = $null
-    Writer     = $null
+    CacheDir   = $cfgCache
     Proc       = $null
     ScriptPort = 0
     Started    = $false
     Attached   = $false
     LoggedOn   = $false
-    HttpCheck  = if ($env:MVS_HTTP_CHECK) { $env:MVS_HTTP_CHECK } else { 'auto' }
-    HttpState  = ''            # cached probe: 'up' | 'down'
     LoginTime  = ''
     LastError  = ''
     OutFile    = ''
@@ -102,45 +114,40 @@ function Write-Diag([string]$msg) {
 }
 
 # ------------------------------------------------------------------ script port protocol
-function Open-ScriptPort([int]$port) {
-    $client = New-Object System.Net.Sockets.TcpClient
-    $client.Connect('127.0.0.1', $port)
-    $client.ReceiveTimeout = 60000
-    $script:S.Tcp = $client
-    $script:S.Stream = $client.GetStream()
-    $script:S.Stream.ReadTimeout = 60000
-    $script:S.Writer = New-Object System.IO.StreamWriter($script:S.Stream)
-    $script:S.Writer.NewLine = "`n"
-    $script:S.Writer.AutoFlush = $true
-    $script:S.Reader = New-Object System.IO.StreamReader($script:S.Stream)
-}
-
-function Close-ScriptPort {
-    foreach ($o in @($script:S.Writer, $script:S.Reader, $script:S.Stream, $script:S.Tcp)) {
-        if ($null -ne $o) { try { $o.Dispose() } catch { } }
-    }
-    $script:S.Writer = $null; $script:S.Reader = $null; $script:S.Stream = $null; $script:S.Tcp = $null
-}
-
-# Sends one action and consumes its reply: 0..n "data: ..." lines, then ok/error,
-# then the emulator's status line.
+# One TCP connection per action, exactly like x3270if: s3270 serves a request, writes
+# data + ok/error and the client closes. Keeping a socket open desynchronises the
+# stream (the second action then finds the port closed).
 function Invoke-Action([string]$action) {
     $script:S.LastError = ''
-    if ($null -eq $script:S.Writer) { throw 'script port is not connected' }
-    $script:S.Writer.WriteLine($action)
-    $data = New-Object System.Collections.ArrayList
-    while ($true) {
-        $line = $script:S.Reader.ReadLine()
-        if ($null -eq $line) { $script:S.LastError = 'connection closed'; throw 'script port closed' }
-        if ($line -eq 'ok') { break }
-        if ($line.StartsWith('error')) { $script:S.LastError = $line; break }
-        if ($line.StartsWith('data: ')) { [void]$data.Add($line.Substring(6)) }
-    }
-    # consume the status line ("U F P C(host) I 4 24 80 ...")
+    if (-not $script:S.ScriptPort) { throw 'no script port (session not started)' }
+    $client = New-Object System.Net.Sockets.TcpClient
+    $stream = $null
     try {
-        if ($script:S.Stream.DataAvailable -or $true) { $null = $script:S.Reader.ReadLine() }
-    } catch { }
-    return ,@($data.ToArray())
+        $client.Connect('127.0.0.1', $script:S.ScriptPort)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 60000
+        $bytes = [Text.Encoding]::UTF8.GetBytes($action + "`n")
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $sb = New-Object System.Text.StringBuilder
+        $buf = New-Object byte[] 65536
+        while ($true) {
+            $n = $stream.Read($buf, 0, $buf.Length)
+            if ($n -le 0) { break }
+            [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $n))
+            $text = $sb.ToString()
+            if ($text -match '(?m)^ok\r?$' -or $text -match '(?m)^error') { break }
+        }
+        $data = @()
+        foreach ($l in ($sb.ToString() -split "`r?`n")) {
+            if ($l.StartsWith('data: ')) { $data += $l.Substring(6) }
+            elseif ($l.StartsWith('error')) { $script:S.LastError = $l }
+        }
+        return ,$data
+    } finally {
+        if ($stream) { try { $stream.Dispose() } catch { } }
+        try { $client.Dispose() } catch { }
+    }
 }
 
 function Get-Screen { return ((Invoke-Action 'ascii') -join "`n") }
@@ -164,6 +171,10 @@ function Wait-Change([string]$before, [int]$timeoutMs = 8000) {
 }
 
 # ------------------------------------------------------------------ emulator lifecycle
+function Test-ScriptPort([int]$port) {
+    try { $null = Invoke-Action 'ascii'; return $true } catch { return $false }
+}
+
 function Start-EmulatorProcess {
     $exe = $script:S.Emulator
     if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
@@ -173,43 +184,43 @@ function Start-EmulatorProcess {
     if ($env:MVS_SP) { $port = [int]$env:MVS_SP }
     else { $port = Get-Random -Minimum 4100 -Maximum 4800 }
     $script:S.ScriptPort = $port
-    $args = @('-scriptport', "$port", '-model', "$($script:S.Model)", $script:S.Host, "$($script:S.Port)")
-    $script:S.Proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(15)
+    $argList = @('-scriptport', "$port", '-model', "$($script:S.Model)", $script:S.Host, "$($script:S.Port)")
+    # -WindowStyle does not exist outside Windows, so splat it conditionally
+    $spArgs = @{ FilePath = $exe; ArgumentList = $argList; PassThru = $true }
+    if ($env:OS -eq 'Windows_NT') { $spArgs['WindowStyle'] = 'Hidden' }
+    $script:S.Proc = Start-Process @spArgs
+    $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
-        try { Open-ScriptPort $port; return } catch { Start-Sleep -Milliseconds 100 }
+        if (Test-ScriptPort $port) { return }
+        Start-Sleep -Milliseconds 150
     }
     throw ("emulator did not open its script port {0}" -f $port)
 }
 
 function Connect-ExistingSession {
-    Open-ScriptPort $script:S.Attach
     $script:S.ScriptPort = $script:S.Attach
     $script:S.Attached = $true
+    if (-not (Test-ScriptPort $script:S.Attach)) {
+        throw ("cannot talk to the emulator's script port {0} (is it running with -scriptport?)" -f $script:S.Attach)
+    }
 }
 
 function Start-Session {
     if ($script:S.Started) { return }
-    if ($script:S.Attach -gt 0) {
-        Connect-ExistingSession
-    } else {
-        Start-EmulatorProcess
-    }
+    if ($script:S.Attach -gt 0) { Connect-ExistingSession } else { Start-EmulatorProcess }
     $script:S.Started = $true
 }
 
 function Stop-Session {
     if (-not $script:S.Started) { return }
-    if ($script:S.Attached) {
-        Close-ScriptPort                # never quit somebody else's emulator
-    } else {
+    if (-not $script:S.Attached) {
         try { [void](Invoke-Action 'Quit') } catch { }
-        Close-ScriptPort
         if ($script:S.Proc) {
             Start-Sleep -Milliseconds 200
             try { if (-not $script:S.Proc.HasExited) { $script:S.Proc.Kill() } } catch { }
         }
     }
+    $script:S.ScriptPort = 0
     $script:S.Started = $false
     $script:S.LoggedOn = $false
 }
@@ -248,8 +259,10 @@ function Enter-Ready {
 function Start-Logon {
     if ($script:S.Started -and $script:S.LoggedOn) { return }
 
+    # Start/attach first: only then is it known whether this is our own session
+    # (log on) or somebody else's (attach: just find READY).
+    Start-Session
     if (-not $script:S.Attached) {
-        Start-Session
         [void](Invoke-Action 'Clear')
         [void](Wait-Pattern 'IKJ56700A|Logon|ENTER USERID' 5000)
         $rc = Test-LogonFatal
@@ -424,7 +437,7 @@ function Test-HttpConsole {
     if ($script:S.HttpState -eq 'down') { return $false }
     try {
         $url = 'http://{0}:{1}/' -f $script:S.Host, $script:S.Http
-        $null = Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 2
+        $null = Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing -TimeoutSec 2
         $script:S.HttpState = 'up'; return $true
     } catch {
         $script:S.HttpState = 'down'

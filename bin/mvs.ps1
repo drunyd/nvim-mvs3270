@@ -5,9 +5,6 @@
 #
 # Windows PowerShell 5.1 compatible.
 
-[CmdletBinding()]
-param()
-
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'lib/session.ps1')
@@ -85,10 +82,18 @@ function Write-TextFileLf([string]$path, [string]$text) {
 function New-TempPath { return [IO.Path]::Combine([IO.Path]::GetTempPath(), 'mvs' + [Guid]::NewGuid().ToString('N') + '.tmp') }
 
 function Wildcard-ToRegex([string]$mask) {
-    $escaped = [regex]::Escape($mask)
-    $escaped = $escaped -replace '%', '.' -replace '\?', '.'
-    $escaped = $escaped -replace '\*', '.*'
-    return '^' + $escaped + '$'
+    # `*` = any run of characters, `%` and `?` = one character. Escaping first and then
+    # rewriting the escaped star (the previous version) produced a regex that matched
+    # nothing, so build it character by character.
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('^')
+    foreach ($ch in $mask.ToCharArray()) {
+        if ($ch -eq '*') { [void]$sb.Append('.*') }
+        elseif ($ch -eq '%' -or $ch -eq '?') { [void]$sb.Append('.') }
+        else { [void]$sb.Append([regex]::Escape([string]$ch)) }
+    }
+    [void]$sb.Append('$')
+    return $sb.ToString()
 }
 
 function Get-DatasetNames([string]$output) {
@@ -323,7 +328,9 @@ function Invoke-Hash([string]$spec) {
 function Invoke-Delete([string]$spec) {
     Require-Password
     $out = Invoke-TsoCommand ("DELETE '{0}'" -f $spec)
-    if ($out -match 'DELETED') {
+    $positive = ($out -match 'MEMBER\s+\S+\s+DELETED|ENTRY.*DELETED')
+    $negative = ($out -match 'NOT DELETED|NOT FOUND|LASTCC=[1-9]')
+    if ($positive -and -not $negative) {
         if ($script:Json) { Write-Output (ConvertTo-JsonCompact ([ordered]@{ deleted = $spec })) }
         else { Write-Output ("deleted {0}" -f $spec) }
     } else {
@@ -386,36 +393,33 @@ function Read-ConfigFile([string]$path) {
 }
 
 # ------------------------------------------------------------------ dispatch
-$params = @{ user = '', pass = '', host = '', port = 0, http = 0, model = 0, attach = 0,
-             config = '', emulator = '', twoPhase = $false, expectHash = '', force = $false }
 $Cmd = ''
 $CmdArgs = New-Object System.Collections.ArrayList
-$i = 0
 $argv = $args
+$i = 0
+# An if/elseif chain: `switch -Regex` runs *every* matching clause, so an option that
+# matched '^--json$' also matched the catch-all '^-' and was reported as unknown.
 while ($i -lt $argv.Count) {
     $a = [string]$argv[$i]
-    switch -Regex ($a) {
-        '^-h$|^--help$'       { Show-Usage; exit 0 }
-        '^--json$'            { $script:Json = $true }
-        '^--verbose$'         { $script:S.Verbose = $true }
-        '^--quiet$'           { $script:S.Quiet = $true }
-        '^--two-phase$'       { $script:TwoPhase = $true }
-        '^--force$'           { $script:Force = $true }
-        '^--user$'            { $i++; $script:S.User = [string]$argv[$i] }
-        '^--pass$'            { $i++; $script:S.Pass = [string]$argv[$i] }
-        '^--host$'            { $i++; $script:S.Host = [string]$argv[$i] }
-        '^--port$'            { $i++; $script:S.Port = [int]$argv[$i] }
-        '^--http$'            { $i++; $script:S.Http = [int]$argv[$i] }
-        '^--model$'           { $i++; $script:S.Model = [int]$argv[$i] }
-        '^--attach$'          { $i++; $script:S.Attach = [int]$argv[$i] }
-        '^--config$'          { $i++; $script:ConfigFile = [string]$argv[$i] }
-        '^--emulator$'        { $i++; $script:S.Emulator = [string]$argv[$i] }
-        '^--expect-hash$'     { $i++; $script:ExpectHash = [string]$argv[$i] }
-        '^-'                  { Emit-Error ("unknown option {0}" -f $a) 2 }
-        default {
-            if ($Cmd -eq '') { $Cmd = $a }
-            else { [void]$CmdArgs.Add($a) }
-        }
+    if ($a -eq '-h' -or $a -eq '--help') { Show-Usage; exit 0 }
+    elseif ($a -eq '--json') { $script:Json = $true }
+    elseif ($a -eq '--verbose') { $script:S.Verbose = $true }
+    elseif ($a -eq '--quiet') { $script:S.Quiet = $true }
+    elseif ($a -eq '--two-phase') { $script:TwoPhase = $true }
+    elseif ($a -eq '--force') { $script:Force = $true }
+    elseif ($a -eq '--user') { $i++; $script:S.User = [string]$argv[$i] }
+    elseif ($a -eq '--pass') { $i++; $script:S.Pass = [string]$argv[$i] }
+    elseif ($a -eq '--host') { $i++; $script:S.Host = [string]$argv[$i] }
+    elseif ($a -eq '--port') { $i++; $script:S.Port = [int]$argv[$i] }
+    elseif ($a -eq '--http') { $i++; $script:S.Http = [int]$argv[$i] }
+    elseif ($a -eq '--model') { $i++; $script:S.Model = [int]$argv[$i] }
+    elseif ($a -eq '--attach') { $i++; $script:S.Attach = [int]$argv[$i] }
+    elseif ($a -eq '--config') { $i++; $script:ConfigFile = [string]$argv[$i] }
+    elseif ($a -eq '--emulator') { $i++; $script:S.Emulator = [string]$argv[$i] }
+    elseif ($a -eq '--expect-hash') { $i++; $script:ExpectHash = [string]$argv[$i] }
+    elseif ($a.StartsWith('-')) { Emit-Error ("unknown option {0}" -f $a) 2 }
+    else {
+        if ($Cmd -eq '') { $Cmd = $a } else { [void]$CmdArgs.Add($a) }
     }
     $i++
 }

@@ -73,12 +73,26 @@ listings and transfers run.
 
 | | bash CLI | PowerShell CLI |
 |---|---|---|
-| developed + exercised against a live TK4- host | yes (test suites in `test/`) | **no** — written to mirror the bash steps, not yet executed on Windows |
+| developed + exercised against a live TK4- host | yes (test suites in `test/`) | **yes** — run with portable `pwsh` 7 on Linux (all commands, transfers, hashes, exit codes) |
+| run on Windows itself (PowerShell 5.1, `s3270.exe` hidden) | n/a | **no** — that is what §5 is for |
 | logon/logoff sequence, paging, IND$FILE get/put, two-phase write, backups, conflict guard, diagnostics | yes | implemented identically, needs the first run |
 
 The PowerShell script is deliberately written for **Windows PowerShell 5.1** (no `??`, no ternary
 operator, `ConvertTo-Json` instead of 7-only helpers), so it runs with the `powershell.exe` that ships
 with Windows.
+
+## 4.5 If Hercules runs on the same Windows box
+
+Then the host is local — use `host = 127.0.0.1` (and the HTTP console is `127.0.0.1:8038`):
+
+```ini
+host = 127.0.0.1
+user = HERC01
+pass = …
+```
+
+`s3270.exe` connecting to `127.0.0.1:3270` is a local TCP hop, so there is no network dependency at
+all; attach mode works the same way (`wc3270 -scriptport 4000 127.0.0.1 3270`).
 
 ## 5. First-run checklist on Windows
 

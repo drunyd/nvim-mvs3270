@@ -13,7 +13,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `lua/mvs3270/buf.lua` | `mvs://` member buffers, filetype, `:w` via `acwrite` | Linux |
 | `lua/mvs3270/project.lua` | `.mvs3270` discovery/parsing | Linux |
 | `bin/mvs` + `lib/session.sh` | bash CLI: logon, paging, IND$FILE, two-phase write, backups, diagnostics | **yes**, live TK4- host |
-| `bin/mvs.ps1` + `lib/session.ps1` | PowerShell CLI, same interface and behaviour | **not executed yet** — first run on Windows needed |
+| `bin/mvs.ps1` + `lib/session.ps1` | PowerShell CLI, same interface and behaviour | **yes** — exercised with portable `pwsh` 7 on Linux against a live TK4- host; Windows-only bits (PowerShell 5.1, `s3270.exe` launched hidden) still need a first run on Windows |
 | `test/*.lua`, `test/attach.sh` | headless tests against a live host | Linux (bash CLI) |
 | `m0/` | protocol research, measured timings, captured panels | Linux |
 | `docs/CLI.md` | interface spec for any implementation | written |
@@ -36,13 +36,13 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `:MvsDiff` (diff -u) | yes | n/a (plugin side) | yes |
 | card-reader submit | yes | yes (unverified) | yes |
 | console commands (8038 `/`) | yes | yes (unverified) | yes |
-| works with a 3270-only connection | yes (`http_check = off`) | yes (unverified) | yes |
+| works with a 3270-only connection | yes (`http_check = off`) | yes | yes |
 
 ## Known gaps
 
-- PowerShell CLI: never executed against a host — the first Windows run is the acceptance test
-  (`docs/WINDOWS.md` §5). Windows-specific risks are line endings (handled explicitly) and
-  `Start-Process -WindowStyle Hidden` behaviour with `s3270.exe`.
+- PowerShell CLI: verified with `pwsh` 7 on Linux (protocol, transfers, hashes, exit codes). What is
+  still unverified is Windows itself: PowerShell 5.1 behaviour and `s3270.exe` started with
+  `Start-Process -WindowStyle Hidden` (`docs/WINDOWS.md` §5).
 - Card-reader jobs run as `PROD` under RAKF and cannot allocate datasets; jobs that need user
   authority must be submitted from TSO. A `submit --tso` path is not implemented.
 - No worker/persistent session yet: each operation is one emulator session (~2 s with the bash CLI,

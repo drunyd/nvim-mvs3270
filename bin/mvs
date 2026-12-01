@@ -394,7 +394,8 @@ cmd_delete() {
   local spec="$1"
   mvs_tso "DELETE '$spec'" || exit $?
   local out; out=$(cat "$MVS_OUT")
-  if printf '%s\n' "$out" | grep -qi DELETED; then
+  if printf '%s\n' "$out" | grep -qE 'MEMBER +[^ ]+ +DELETED|ENTRY.*DELETED' \
+     && ! printf '%s\n' "$out" | grep -qE 'NOT DELETED|NOT FOUND|LASTCC=[1-9]'; then
     [ "$JSON" = 1 ] && printf '{"deleted":"%s"}\n' "$(jesc "$spec")" || echo "deleted $spec"
   else
     printf '%s\n' "$out" >&2
