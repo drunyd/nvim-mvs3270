@@ -450,7 +450,7 @@ IND$FILE work. There are two implementations of the same interface (`docs/CLI.md
 | Platform | CLI | State |
 |---|---|---|
 | Linux/macOS | `bin/mvs` + `lib/session.sh` | exercised against a live TK4- host |
-| Windows | `bin/mvs.ps1` + `lib/session.ps1` | written to mirror the bash steps; first run pending |
+| Windows | `bin/mvs.ps1` + `lib/mvs3270-core.ps1` | written to mirror the bash steps; first run pending |
 
 `lua/mvs3270/config.lua` resolves which one to run (`cli_kind = auto` by platform, or `bash` /
 `powershell` / an explicit `cli_command`), so nothing platform-specific leaks into the Lua API — a

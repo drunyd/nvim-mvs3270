@@ -13,7 +13,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `lua/mvs3270/buf.lua` | `mvs://` member buffers, filetype, `:w` via `acwrite` | Linux |
 | `lua/mvs3270/project.lua` | `.mvs3270` discovery/parsing | Linux |
 | `bin/mvs` + `lib/session.sh` | bash CLI: logon, paging, IND$FILE, two-phase write, backups, diagnostics | **yes**, live TK4- host |
-| `bin/mvs.ps1` + `lib/session.ps1` | PowerShell CLI, same interface and behaviour | **yes** — exercised with portable `pwsh` 7 on Linux against a live TK4- host; Windows-only bits (PowerShell 5.1, `s3270.exe` launched hidden) still need a first run on Windows |
+| `bin/mvs.ps1` + `lib/mvs3270-core.ps1` | PowerShell CLI, same interface and behaviour | **yes** — exercised with portable `pwsh` 7 on Linux against a live TK4- host; Windows-only bits (PowerShell 5.1, `s3270.exe` launched hidden) still need a first run on Windows |
 | `test/*.lua`, `test/attach.sh` | headless tests against a live host | Linux (bash CLI) |
 | `m0/` | protocol research, measured timings, captured panels | Linux |
 | `docs/CLI.md` | interface spec for any implementation | written |

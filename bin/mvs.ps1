@@ -14,10 +14,18 @@ if (-not $PSScriptRoot) {
     exit 2
 }
 $root = Split-Path -Parent $PSScriptRoot
-$sessionLib = Join-Path $root 'lib/session.ps1'
-if (-not (Test-Path -LiteralPath $sessionLib)) {
-    [Console]::Error.WriteLine(("mvs.ps1: cannot find {0}" -f $sessionLib))
-    [Console]::Error.WriteLine(("  this checkout looks incomplete or older than v0.3.0 (repo: {0}) - run 'git pull --tags'" -f $root))
+# The library lives next to bin\ in lib\. The plain name "session.ps1" gets quarantined
+# by some antivirus products (it is a classic infostealer filename), so the canonical
+# name is mvs3270-core.ps1; the older names are still accepted for compatibility.
+$libCandidates = @('mvs3270-core.ps1', 'mvs-session.ps1', 'session.ps1')
+$sessionLib = $null
+foreach ($cand in $libCandidates) {
+    $probe = Join-Path (Join-Path $root 'lib') $cand
+    if (Test-Path -LiteralPath $probe) { $sessionLib = $probe; break }
+}
+if (-not $sessionLib) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find the session library (looked for {0} in {1})" -f ($libCandidates -join ', '), (Join-Path $root 'lib')))
+    [Console]::Error.WriteLine(("  the checkout looks incomplete, or an antivirus removed the file - run 'git pull --tags' and consider excluding {0}" -f $root))
     exit 2
 }
 . $sessionLib

@@ -281,7 +281,7 @@ lua/mvs3270/buf.lua     member buffers (mvs://, filetype, :w via acwrite)
 lua/mvs3270/project.lua .mvs3270 discovery/parsing
 lua/mvs3270/config.lua  defaults, nested groups, per-platform CLI resolution
 bin/mvs, lib/session.sh bash CLI + session primitives
-bin/mvs.ps1, lib/session.ps1  PowerShell CLI + session primitives (Windows)
+bin/mvs.ps1, lib/mvs3270-core.ps1  PowerShell CLI + session primitives (Windows)
 doc/mvs3270.txt         :help mvs3270
 docs/CLI.md             interface spec for any implementation
 docs/WINDOWS.md         Windows setup and first-run checklist

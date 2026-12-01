@@ -6,7 +6,7 @@ The plugin itself is platform-neutral. Everything that touches the mainframe liv
 | Platform | CLI | Emulator family |
 |---|---|---|
 | Linux / macOS | `bin/mvs` (bash) + `lib/session.sh` | `s3270` (suite3270) |
-| Windows | `bin/mvs.ps1` (PowerShell) + `lib/session.ps1` | `s3270.exe` / `wc3270.exe` (suite3270 Windows build) |
+| Windows | `bin/mvs.ps1` (PowerShell) + `lib/mvs3270-core.ps1` | `s3270.exe` / `wc3270.exe` (suite3270 Windows build) |
 
 Both implement the same command surface and the same JSON, as specified in
 [`CLI.md`](CLI.md). The plugin picks the right one automatically (`cli_kind = auto`): on Windows it
@@ -126,6 +126,24 @@ If the box is reachable only on 3270, add `http_check = off` to `.mvs3270` (or s
 `$env:MVS_HTTP_CHECK='off'`). The CLI then does no HTTP at all: logoff is verified from the screen
 (`Logon ===>` panel), console hints are skipped, and `console` reports that the console is
 unreachable. Everything else — listings, transfers, two-phase writes, attach mode — is unaffected.
+
+## 5.6 Antivirus quarantines a library file
+
+Some scanners delete `lib/*.ps1` from a freshly cloned repo — the old name `session.ps1` is a classic
+infostealer filename, so it gets matched by heuristics while `bin/mvs.ps1` survives. Consequences are
+visible as `The term 'session.ps1' is not recognized` or `mvs.ps1: cannot find the session library`.
+
+The library is therefore called **`lib/mvs3270-core.ps1`** (the old names are still accepted by the
+loader). If a scanner still removes it after `git pull`:
+
+```powershell
+# what was quarantined?
+Get-MpThreatDetection | Sort-Object InitialDetectionTime -Descending | Select-Object -First 5 InitialDetectionTime, Resources
+
+# exclude the development folder (admin PowerShell), then restore the file
+Add-MpPreference -ExclusionPath 'C:\Users\<you>\projects\nvim-mvs3270'
+git -C C:\Users\<you>\projects\nvim-mvs3270 checkout -- .
+```
 
 ## 6. Windows-specific notes
 

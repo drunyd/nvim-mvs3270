@@ -39,7 +39,7 @@ Verified under `pwsh` 7 against TK4-: `health` (worker + attach), `list` with ma
 
 ## 0.3.0
 
-- **Windows support.** `bin/mvs.ps1` + `lib/session.ps1` implement the whole CLI surface
+- **Windows support.** `bin/mvs.ps1` + `lib/mvs3270-core.ps1` implement the whole CLI surface
   (health/list/members/info/read/write/hash/delete/tso/submit/console/log, `--attach`, `--config`,
   two-phase writes, conflict guard, backups, diagnostics) for Windows PowerShell 5.1 driving
   `s3270.exe`/`wc3270.exe`. Same JSON, same sequences as the bash implementation.
