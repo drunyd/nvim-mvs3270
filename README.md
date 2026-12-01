@@ -37,15 +37,50 @@ Check with `:MvsHealth` — it reports `s3270 not found in PATH` rather than fai
 
 ## Install
 
+Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
+
 ```lua
--- lazy.nvim
 {
-  "youruser/nvim-mvs3270",
-  config = function()
-    require("mvs3270").setup({})     -- everything can also come from .mvs3270
-  end,
+  "drunyd/nvim-mvs3270",
+  version = "^0.3",              -- latest tag series; omit it to follow `main`
+  main = "mvs3270",              -- -> require("mvs3270").setup(opts)
+  opts = {},
 }
 ```
+
+Full spec with the command list and keymaps (the form used in a LazyVim config):
+
+```lua
+return {
+  {
+    "drunyd/nvim-mvs3270",
+    version = "^0.3",            -- 0.3.x = Windows/PowerShell + 3270-only support
+    main = "mvs3270",
+    -- commands are stubbed by lazy and load the plugin on first use
+    cmd = {
+      "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
+      "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
+      "MvsConfig", "MvsReload", "MvsHealth",
+    },
+    keys = {
+      { "<leader>m",  "",                     desc = "+mvs" },
+      { "<leader>ml", "<cmd>MvsList<cr>",     desc = "List datasets (mask)" },
+      { "<leader>me", "<cmd>MvsEdit<cr>",     desc = "Edit member" },
+      { "<leader>mw", "<cmd>MvsWrite<cr>",    desc = "Write member to MVS" },
+      { "<leader>md", "<cmd>MvsDiff<cr>",     desc = "Diff vs host copy" },
+      { "<leader>mm", "<cmd>MvsMessages<cr>", desc = "Last operation messages" },
+      { "<leader>mi", "<cmd>MvsInfo<cr>",     desc = "Dataset attributes" },
+      { "<leader>mt", "<cmd>MvsTso<cr>",      desc = "Run TSO command" },
+      { "<leader>mj", "<cmd>MvsSubmit<cr>",   desc = "Submit JCL deck" },
+      { "<leader>mc", "<cmd>MvsConfig<cr>",   desc = "mvs3270 config" },
+    },
+    opts = {},                   -- == require("mvs3270").setup({})
+  },
+}
+```
+
+> **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI** — on
+> Windows the plugin would fail with "cannot run". Use `^0.3` (or drop `version` entirely).
 
 Developing locally, point lazy at the checkout instead:
 
