@@ -6,8 +6,21 @@
 # Windows PowerShell 5.1 compatible.
 
 $ErrorActionPreference = 'Stop'
+
+# Locate the session library relative to *this file* (never the current directory),
+# and say clearly what is wrong if the checkout is incomplete or stale.
+if (-not $PSScriptRoot) {
+    [Console]::Error.WriteLine('mvs.ps1: cannot determine the script folder ($PSScriptRoot is empty); run it from a file, e.g. pwsh -File .\bin\mvs.ps1')
+    exit 2
+}
 $root = Split-Path -Parent $PSScriptRoot
-. (Join-Path $root 'lib/session.ps1')
+$sessionLib = Join-Path $root 'lib/session.ps1'
+if (-not (Test-Path -LiteralPath $sessionLib)) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find {0}" -f $sessionLib))
+    [Console]::Error.WriteLine(("  this checkout looks incomplete or older than v0.3.0 (repo: {0}) - run 'git pull --tags'" -f $root))
+    exit 2
+}
+. $sessionLib
 
 $script:Json = ($env:MVS_JSON -eq '1')
 $script:TwoPhase = $false
