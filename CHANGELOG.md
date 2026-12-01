@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- **Windows support.** `bin/mvs.ps1` + `lib/session.ps1` implement the whole CLI surface
+  (health/list/members/info/read/write/hash/delete/tso/submit/console/log, `--attach`, `--config`,
+  two-phase writes, conflict guard, backups, diagnostics) for Windows PowerShell 5.1 driving
+  `s3270.exe`/`wc3270.exe`. Same JSON, same sequences as the bash implementation.
+- **Config restructure.** New `lua/mvs3270/config.lua`: nested groups
+  (`connection`, `session`, `transfer`, `list`, `cli`, `emulator`, `ui`) are flattened onto the flat
+  `.mvs3270` keys, so both styles work. New keys: `cli_kind`, `cli_path`, `cli_command`, `emulator`,
+  `log_lines`, `pass_env`, `pass_cmd`.
+- **Platform-aware CLI resolution.** `cli_kind = auto` picks bash on Unix and PowerShell on Windows;
+  `:MvsConfig` shows the resolved command, the CLI kind and the emulator.
+- Docs: `docs/WINDOWS.md` (setup + first-run checklist), `docs/INVENTORY.md` (what is proven where).
+
 ## 0.2.4
 
 - **`:MvsDiff` was reporting "no differences" for every diff.** It used

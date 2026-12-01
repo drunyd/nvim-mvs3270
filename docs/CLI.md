@@ -3,7 +3,10 @@
 Reference implementation of everything the Neovim plugin needs, and the contract any other
 implementation (Windows/PCOMM, a native TN3270 client, a test double) must satisfy.
 
-- Implementation: [`bin/mvs`](../bin/mvs) (bash) + [`lib/session.sh`](../lib/session.sh)
+- Implementations:
+  [`bin/mvs`](../bin/mvs) (bash) + [`lib/session.sh`](../lib/session.sh) on Linux/macOS, and
+  [`bin/mvs.ps1`](../bin/mvs.ps1) + [`lib/session.ps1`](../lib/session.ps1) on Windows
+  (see [`WINDOWS.md`](WINDOWS.md))
 - Proven against: TK4- 3.8j, Hercules 4.00, `c3270/s3270 4.5ga5`, see [`../m0/NOTES.md`](../m0/NOTES.md)
 - Status: every command below has been exercised against the live system
 
@@ -320,6 +323,13 @@ report stops at the alias and lists no datasets. Use `LISTC LEVEL('HERC01')`.
 ## 7. Windows implementation plan (later)
 
 The interface above is deliberately transport-neutral. Two viable backends:
+
+### 7.0 Already implemented: PowerShell + s3270/wc3270
+
+`bin/mvs.ps1` + `lib/session.ps1` implement this whole specification for Windows PowerShell 5.1:
+same commands, same JSON, same sequences as §4, launched by the plugin with
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File bin/mvs.ps1`. It has not yet been executed
+against a host; `docs/WINDOWS.md` §5 is the acceptance checklist.
 
 ### 7.1 wc3270 / s3270 for Windows — recommended first
 

@@ -1,32 +1,36 @@
--- Thin wrapper around bin/mvs: one process per operation, JSON on stdout.
+-- Runs the helper CLI (bin/mvs on Unix, bin/mvs.ps1 on Windows) and decodes its JSON.
 local M = {}
 
 local cfg = {}
 
+--- @param c table { cmd = {argv...}, label = string, env = table, attach = number|nil }
 function M.setup(c)
-  cfg = c
+  cfg = c or {}
+end
+
+function M.label()
+  return cfg.label or (cfg.cmd and table.concat(cfg.cmd, " ")) or "mvs"
 end
 
 --- Run a CLI command.
---- @param args string[]  e.g. {"list", "HERC01"}
---- @param opts table|nil { json = boolean, on_exit = fun(obj,err,code) }
+--- @param args string[]   e.g. {"list", "HERC01"}
+--- @param opts table|nil  { json = boolean }
+--- @param cb fun(obj|string|nil, err|nil, code|nil)
 function M.run(args, opts, cb)
   opts = opts or {}
   local want_json = opts.json ~= false
-  local cmd = { cfg.cli }
+  local cmd = {}
+  if cfg.cmd then vim.list_extend(cmd, cfg.cmd) end
   if want_json then table.insert(cmd, "--json") end
-  if cfg.attach then table.insert(cmd, "--attach"); table.insert(cmd, tostring(cfg.attach)) end
+  if cfg.attach then
+    table.insert(cmd, "--attach"); table.insert(cmd, tostring(cfg.attach))
+  end
   vim.list_extend(cmd, args)
 
-  local env = {
-    MVS_HOST = cfg.host,
-    MVS_USER = cfg.user,
-    MVS_PASS = cfg.pass or "",
-    MVS_MODEL = tostring(cfg.model or 4),
-    MVS_QUIET = "1",
-  }
-  if cfg.http then env.MVS_HTTP = tostring(cfg.http) end
-  if cfg.page_delay then env.MVS_PAGE_DELAY = tostring(cfg.page_delay) end
+  local env = {}
+  for k, v in pairs(cfg.env or {}) do
+    if v ~= nil then env[k] = v end
+  end
 
   local ok, proc = pcall(vim.system, cmd, { text = true, env = env }, function(res)
     vim.schedule(function()
@@ -46,7 +50,7 @@ function M.run(args, opts, cb)
     end)
   end)
   if not ok then
-    return cb(nil, "cannot run " .. cfg.cli .. ": " .. tostring(proc), 1)
+    return cb(nil, "cannot run " .. M.label() .. ": " .. tostring(proc), 1)
   end
 end
 

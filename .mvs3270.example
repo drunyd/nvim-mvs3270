@@ -2,7 +2,8 @@
 # The nearest file walking up from the working directory wins.
 # Keys not set here fall back to require("mvs3270").setup({...}) and defaults.
 
-backend   = scriptport      # only the c3270/s3270 backend exists today; pcomm is planned
+emulator  = s3270           # s3270 | wc3270 | full path (used by the CLI)
+cli_kind  = auto            # auto | bash | powershell (auto = by platform)
 mode      = worker          # worker = own session, attach = borrow an emulator session
 host      = 192.168.1.142
 port      = 3270

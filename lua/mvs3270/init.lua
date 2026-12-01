@@ -1,28 +1,20 @@
--- mvs3270: edit MVS/TK4- datasets in Neovim through bin/mvs (s3270 + IND$FILE).
+-- mvs3270: edit MVS/TK4- datasets in Neovim.
+--
+-- The plugin never speaks 3270 itself: it drives a helper CLI ("bin/mvs" on Unix,
+-- "bin/mvs.ps1" on Windows) that owns the emulator session and does the IND$FILE
+-- transfers. See docs/CLI.md (interface) and docs/WINDOWS.md (PowerShell variant).
 local cli = require("mvs3270.cli")
 local buf = require("mvs3270.buf")
 local project = require("mvs3270.project")
+local config = require("mvs3270.config")
 
 local sync_cli   -- forward declaration (defined after the project loader)
 
 local M = {}
 
-M.config = {
-  cli = nil,                  -- path to bin/mvs (auto-detected)
-  host = "192.168.1.142",
-  port = 3270,
-  http = 8038,
-  user = "HERC01",
-  pass = nil,                 -- prompted once per session when nil
-  model = 4,
-  page_delay = nil,
-  two_phase = true,           -- upload to a temp member, verify, then rotate/rename
-  backup = true,              -- keep a local copy of the host version before overwriting
-  mask = nil,                 -- default mask for :MvsList (e.g. "HERC01.*.JCL")
-  mode = "worker",            -- "worker" (own session) or "attach" (borrow an emulator)
-  attach_port = nil,          -- script port of the emulator to borrow, e.g. 4000
-  notifier = nil,             -- fun(msg, level)
-}
+-- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
+M.config = vim.deepcopy(config.defaults)
+M.resolved = { cmd = nil, label = nil }   -- the CLI command actually used
 
 local function root_dir()
   local src = debug.getinfo(1, "S").source:sub(2)
@@ -30,11 +22,11 @@ local function root_dir()
 end
 
 function M.setup(opts)
-  opts = opts or {}
-  M._setup_opts = vim.deepcopy(opts)
-  for k, v in pairs(opts) do M.config[k] = v end
-  if not M.config.cli then M.config.cli = root_dir() .. "/bin/mvs" end
-  if not M.config.pass then M.config.pass = vim.env.MVS_PASS end
+  M._setup_opts = vim.deepcopy(opts or {})
+  M.config = vim.tbl_extend("force", vim.deepcopy(config.defaults), config.normalize(opts))
+  if not M.config.pass then
+    M.config.pass = config.resolve_pass(M.config) or vim.env.MVS_PASS
+  end
   M.reload_project()      -- project file overrides setup() for the keys it sets
   sync_cli()
   -- follow the buffer/cwd, so :MvsConfig is right in any project (and after :cd)
@@ -62,10 +54,11 @@ end
 --- Show the effective configuration and where it came from.
 function M.show_config()
   local rows = {
-    ("cli        : %s"):format(M.config.cli or "-"),
+    ("cli        : %s"):format(M.resolved.label or (M.config.cli_path or "auto")),
+    ("cli kind   : %s"):format(M.config.cli_kind or "auto"),
+    ("emulator   : %s"):format(M.config.emulator or "s3270"),
     ("project    : %s"):format(M.project.path or "(none found)"),
     ("looked from: %s"):format(M.project.from or project_start()),
-    ("backend    : %s"):format(M.config.backend or "scriptport"),
     ("host       : %s:%s (http %s)"):format(M.config.host, M.config.port, M.config.http),
     ("user       : %s"):format(M.config.user),
     ("mode       : %s%s"):format(M.config.mode or "worker",
@@ -87,15 +80,10 @@ end
 M.project = { path = nil, values = nil }
 
 local PROJECT_KEYS = {
-  "backend", "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
-  "two_phase", "backup", "mask", "cli", "page_delay", "mode", "attach_port",
+  "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
+  "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
+  "cli_kind", "cli_path", "emulator",
 }
-
-local function as_bool(v)
-  if v == nil then return nil end
-  if type(v) == "boolean" then return v end
-  return not (v == "false" or v == "0" or v == "no" or v == "off")
-end
 
 --- Where to start looking for `.mvs3270`: the directory of the current buffer if it
 --- is a real file, otherwise the working directory. This is what makes `:MvsConfig`
@@ -120,33 +108,33 @@ function M.reload_project()
   if not values then return false end
   for _, k in ipairs(PROJECT_KEYS) do
     local v = values[k]
-    if v ~= nil then
-      if k == "two_phase" or k == "backup" then
-        M.config[k] = as_bool(v)
-      elseif k == "port" or k == "http" or k == "model" or k == "attach_port" then
-        M.config[k] = tonumber(v) or M.config[k]
-      elseif k == "page_delay" then
-        M.config[k] = tonumber(v)
-      else
-        M.config[k] = v
-      end
-    end
+    if v ~= nil then M.config[k] = config.coerce(k, v) end
   end
-  local pass = project.resolve_pass(values)
+  local pass = config.resolve_pass(M.config) or project.resolve_pass(values)
   if pass and pass ~= "" then M.config.pass = pass end
   return true
 end
 
 --- Apply config to the CLI wrapper (call after any config change).
 sync_cli = function()
+  local root = root_dir()
+  local resolved = config.resolve_cli(M.config, root)
+  M.resolved = resolved
   cli.setup({
-    cli = M.config.cli,
-    host = M.config.host,
-    user = M.config.user,
-    pass = M.config.pass,
-    model = M.config.model,
-    http = M.config.http,
-    page_delay = M.config.page_delay,
+    cmd = resolved.cmd,
+    label = resolved.label,
+    env = {
+      MVS_HOST = M.config.host,
+      MVS_PORT = tostring(M.config.port),
+      MVS_HTTP = tostring(M.config.http),
+      MVS_USER = M.config.user,
+      MVS_PASS = M.config.pass or "",
+      MVS_MODEL = tostring(M.config.model),
+      MVS_PAGE_DELAY = M.config.page_delay and tostring(M.config.page_delay) or nil,
+      MVS_LOG_LINES = M.config.log_lines and tostring(M.config.log_lines) or nil,
+      MVS_EMULATOR = M.config.emulator or nil,
+      MVS_QUIET = "1",
+    },
     attach = (M.config.mode == "attach") and M.config.attach_port or nil,
   })
 end
@@ -170,6 +158,9 @@ M.notify = notify
 local function ensure_pass()
   M.maybe_reload()
   if M.config.mode == "attach" then return true end   -- no credentials needed
+  if not M.config.pass or M.config.pass == "" then
+    M.config.pass = config.resolve_pass(M.config)
+  end
   if M.config.pass and M.config.pass ~= "" then return true end
   local ok, val = pcall(vim.fn.inputsecret, ("TSO password for %s: "):format(M.config.user))
   if not ok or val == nil or val == "" then

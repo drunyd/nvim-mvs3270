@@ -442,6 +442,20 @@ re-reads it.
 This supersedes the "profiles" sketch in §10 for the common case: a profile is now simply the
 `.mvs3270` of the folder. Named profiles remain useful only for switching without changing directory.
 
+## 11.45 Helper CLIs (per platform)
+
+The plugin is deliberately thin: it calls a helper CLI that owns the emulator session and does the
+IND$FILE work. There are two implementations of the same interface (`docs/CLI.md`):
+
+| Platform | CLI | State |
+|---|---|---|
+| Linux/macOS | `bin/mvs` + `lib/session.sh` | exercised against a live TK4- host |
+| Windows | `bin/mvs.ps1` + `lib/session.ps1` | written to mirror the bash steps; first run pending |
+
+`lua/mvs3270/config.lua` resolves which one to run (`cli_kind = auto` by platform, or `bash` /
+`powershell` / an explicit `cli_command`), so nothing platform-specific leaks into the Lua API — a
+third backend (PCOMM) would only need to satisfy the same command surface.
+
 ## 11.5 Reference implementation: `bin/mvs`
 
 Before the plugin existed, the proven sequences were wrapped into a stateless CLI

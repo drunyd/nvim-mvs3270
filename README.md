@@ -26,9 +26,12 @@ added without touching the plugin (`docs/CLI.md` §7).
 | | |
 |---|---|
 | Neovim | 0.10+ (`vim.system`, `vim.ui.select`) |
-| 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Debian/Ubuntu `s3270`, Arch `x3270`/`s3270` |
-| Shell | `bash` (the `bin/mvs` CLI), `curl` (for console messages) |
+| 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Linux `s3270`/`x3270` package, Windows `s3270.exe`/`wc3270.exe` |
+| Helper CLI | bundled: `bin/mvs` (bash + `curl`) on Linux/macOS, `bin/mvs.ps1` (PowerShell) on Windows |
 | Host | anything with IND$FILE and TSO; developed against TK4- 3.8j |
+
+The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
+[`docs/WINDOWS.md`](docs/WINDOWS.md).
 
 Check with `:MvsHealth` — it reports `s3270 not found in PATH` rather than failing silently.
 
@@ -142,7 +145,7 @@ Attach mode is also simply fast: `list` ≈ 0.8 s, `read` ≈ 0.6 s, because the
 | `:MvsConsole "/d a,l"` | MVS console command via the Hercules HTTP console |
 | `:MvsConfig` | effective configuration and its source |
 | `:MvsReload` | re-read `.mvs3270` |
-| `:MvsHealth` | connection/logon check |
+| `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
 
 ## Masks
 
@@ -241,9 +244,13 @@ lua/mvs3270/init.lua    config, API, buffers, pickers
 lua/mvs3270/cli.lua     bin/mvs --json subprocess wrapper
 lua/mvs3270/buf.lua     member buffers (mvs://, filetype, :w via acwrite)
 lua/mvs3270/project.lua .mvs3270 discovery/parsing
-bin/mvs, lib/session.sh the CLI and the 3270 session primitives
+lua/mvs3270/config.lua  defaults, nested groups, per-platform CLI resolution
+bin/mvs, lib/session.sh bash CLI + session primitives
+bin/mvs.ps1, lib/session.ps1  PowerShell CLI + session primitives (Windows)
 doc/mvs3270.txt         :help mvs3270
-docs/CLI.md             interface spec + backend/Windows plan
+docs/CLI.md             interface spec for any implementation
+docs/WINDOWS.md         Windows setup and first-run checklist
+docs/INVENTORY.md       what exists and what is proven where
 ARCHITECTURE.md         design, decisions, roadmap
 m0/                     protocol research: spike script, notes, captured screens
 test/                   headless tests against a live host
