@@ -29,6 +29,12 @@ MVS_MODEL=${MVS_MODEL:-4}
 # ourselves. Needed when the MVS userid may only have one TSO session at a time
 # (TK4- / MVS allow one session per userid): the plugin borrows your c3270 session.
 MVS_ATTACH=${MVS_ATTACH:-}
+# The Hercules HTTP console (8038) is optional: it is only used to *verify* a logoff,
+# to add hints to logon failures, and by the explicit `console` command. With only a
+# 3270 connection available, set MVS_HTTP_CHECK=off (or leave auto and let the probe
+# fail once) and everything else keeps working.
+MVS_HTTP_CHECK=${MVS_HTTP_CHECK:-auto}      # auto | on | off
+_mvs_http_state=""                          # cached probe result
 
 _mvs_pid=""
 _mvs_port=""
@@ -71,6 +77,7 @@ _log_screen() { # snapshot the terminal - shows exactly where a transfer died
 }
 
 _log_host_messages() { # last console messages, for "why did it fail on the host"
+  _http_available || return 0
   {
     echo "--- host console (last 25) ---"
     curl -s --max-time 6 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?ts=$$" 2>/dev/null \
@@ -89,6 +96,24 @@ mvs_diag() { # mvs_diag <message> - record an error and context
 
 _log()  { [ "${MVS_QUIET:-0}" = 1 ] || printf '%s\n' "$*" >&2; }
 _vlog() { [ "${MVS_VERBOSE:-0}" = 1 ] && printf '[mvs] %s\n' "$*" >&2 || true; }
+
+# ---------------------------------------------------------------- optional HTTP console
+_http_available() {
+  case "$MVS_HTTP_CHECK" in
+    off) return 1 ;;
+    on)  return 0 ;;
+  esac
+  if [ -n "$_mvs_http_state" ]; then
+    [ "$_mvs_http_state" = 1 ]
+    return $?
+  fi
+  if curl -s --max-time 2 -o /dev/null "http://$MVS_HOST:$MVS_HTTP/" 2>/dev/null; then
+    _mvs_http_state=1; return 0
+  fi
+  _mvs_http_state=0
+  _vlog "http console on $MVS_HOST:$MVS_HTTP is not reachable - running 3270-only"
+  return 1
+}
 
 # ---------------------------------------------------------------- low level
 act() { # act <action-string>; keeps the emulator's error text in MVS_LAST_ERROR
@@ -127,6 +152,10 @@ _wait_change() { # _wait_change [timeout_ms]
 
 # Wait for the host to release the keyboard (IND$FILE-safe, no screen matching).
 _unlock() { act 'Wait(30,Unlock)'; }
+
+# Screen states that mean "no TSO session here": the TK4- logo/logon panel
+# ("Logon ===>", the credits line) or the empty logon prompt.
+LOGGED_OFF_PAT='Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version' 
 
 # ---------------------------------------------------------------- emulator
 session_start() {
@@ -204,6 +233,7 @@ _login_fatal() {
 # The syslog page shows only the last ~22 lines by default; the form field
 # "msgcount" asks for more, which is what makes this check reliable.
 _host_log_has() { # _host_log_has <ere>
+  _http_available || return 1
   curl -s --max-time 6 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
        "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
     | tr -d '\000' | grep -aqE "$1"
@@ -211,6 +241,7 @@ _host_log_has() { # _host_log_has <ere>
 
 # Is the userid logged on right now, or is the session stranded (no active terminal)?
 _user_session_active() {
+  _http_available || return 1
   curl -s --max-time 6 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
        "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null | tr -d '\000' \
     | awk -v u="$MVS_USER" '
@@ -313,7 +344,8 @@ mvs_login() {
 # unreliable. Instead require a LOGGED OFF line whose time is >= the time of our logon.
 _mvs_login_ts=""
 
-_verify_logoff_log() { # poll the host log, up to ~6 s
+_verify_logoff_log() { # poll the host log, up to ~6 s (skipped without the HTTP console)
+  _http_available || return 1
   local i=0 ts="${_mvs_login_ts:-00.00.00}"
   while [ "$i" -lt 24 ]; do
     if curl -s --max-time 5 -X POST -d "msgcount=${MVS_LOG_LINES:-400}&norefresh=1" \
@@ -355,24 +387,31 @@ mvs_logoff() {
   act "String(\"LOGOFF\")"
   act Enter
 
-  # The host log is authoritative and fast (usually one or two polls); the screen
-  # signal is only a fallback, because after LOGOFF it may sit blank for a while.
+  # The host log is authoritative and fast when the HTTP console is available; the
+  # screen is the fallback (and the only signal in 3270-only setups), so give it more
+  # time when there is no log to consult.
+  local screen_wait=2000
+  _http_available || screen_wait=4000
   sleep 0.3
   if _verify_logoff_log; then ok=1
-  elif _wait_pat "IKJ56700A|ENTER USERID|Hercules Version" 2000; then ok=1
+  elif _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then ok=1
   fi
 
   if [ "$ok" = 0 ]; then
     act Clear; sleep 0.1; act "String(\"LOGOFF\")"; act Enter
     sleep 0.3
     if _verify_logoff_log; then ok=1
-    elif _wait_pat "IKJ56700A|ENTER USERID|Hercules Version" 2000; then ok=1
+    elif _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then ok=1
     fi
   fi
 
   _mvs_logged_on=0
-  if [ "$ok" = 1 ]; then _vlog "logoff confirmed"
-  else echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
+  if [ "$ok" = 1 ]; then
+    _vlog "logoff confirmed"
+  elif _http_available; then
+    echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
+  else
+    echo "WARNING: logoff could not be verified (no HTTP console); if the userid is now IN USE, clear TSO with 'P TSO' + 'S TSO'" >&2
   fi
   return 0
 }
@@ -446,6 +485,10 @@ xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]
 
 # ---------------------------------------------------------------- console (8038)
 mvs_console() { # MVS console command; "/" prefix = guest OS, no prefix = Hercules
+  if ! _http_available; then
+    echo "the Hercules HTTP console ($MVS_HOST:$MVS_HTTP) is not reachable - console commands need it" >&2
+    return 2
+  fi
   curl -s --max-time 15 -X POST --data-urlencode "command=$1" \
        "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
     | tr -d '\000' | sed -e 's/<[^>]*>//g' \

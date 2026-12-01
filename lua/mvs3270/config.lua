@@ -8,6 +8,7 @@ M.defaults = {
   host = "192.168.1.142",
   port = 3270,
   http = 8038,
+  http_check = "auto",    -- auto | on | off - the HTTP console is optional
   user = "HERC01",
   pass = nil,
   pass_env = nil,

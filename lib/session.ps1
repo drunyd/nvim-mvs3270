@@ -38,6 +38,8 @@ $script:S = @{
     Started    = $false
     Attached   = $false
     LoggedOn   = $false
+    HttpCheck  = if ($env:MVS_HTTP_CHECK) { $env:MVS_HTTP_CHECK } else { 'auto' }
+    HttpState  = ''            # cached probe: 'up' | 'down'
     LoginTime  = ''
     LastError  = ''
     OutFile    = ''
@@ -295,6 +297,7 @@ function Start-Logon {
 }
 
 function Get-HostLogoffSeen {
+    if (-not (Test-HttpConsole)) { return $false }
     $tail = Get-ConsoleTail $script:S.LogLines
     $seen = $false
     foreach ($l in $tail) {
@@ -314,6 +317,10 @@ function Stop-Logon {
         try { [void](Invoke-Action 'Clear') } catch { }
         return
     }
+    $loggedOffPat = 'Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version'
+    $screenWait = 4000
+    if (Test-HttpConsole) { $screenWait = 2000 }
+    $ok = $false
     try {
         [void](Invoke-Action 'Attn')
         [void](Invoke-Action 'Clear')
@@ -321,10 +328,22 @@ function Stop-Logon {
         [void](Invoke-Action ('String("LOGOFF")'))
         [void](Invoke-Action 'Enter')
         Start-Sleep -Milliseconds 300
-        if (-not (Get-HostLogoffSeen)) {
-            Start-Sleep -Milliseconds 1500
-            if (-not (Get-HostLogoffSeen)) {
+        if (Get-HostLogoffSeen) { $ok = $true }
+        elseif (Wait-Pattern $loggedOffPat $screenWait) { $ok = $true }
+        if (-not $ok) {
+            [void](Invoke-Action 'Clear')
+            Start-Sleep -Milliseconds 100
+            [void](Invoke-Action ('String("LOGOFF")'))
+            [void](Invoke-Action 'Enter')
+            Start-Sleep -Milliseconds 300
+            if (Get-HostLogoffSeen) { $ok = $true }
+            elseif (Wait-Pattern $loggedOffPat $screenWait) { $ok = $true }
+        }
+        if (-not $ok) {
+            if (Test-HttpConsole) {
                 Write-Info ("WARNING: {0} may still be logged on - check for a stranded session" -f $script:S.User)
+            } else {
+                Write-Info "WARNING: logoff could not be verified (no HTTP console); if the userid is now IN USE, clear TSO with 'P TSO' + 'S TSO'"
             }
         }
     } catch {
@@ -395,8 +414,27 @@ function Get-LocalHash([string]$path) {
     return (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLowerInvariant()
 }
 
-# ------------------------------------------------------------------ console (8038)
+# ------------------------------------------------------------------ console (8038, optional)
+# Only used to verify a logoff, to add hints to logon failures and by `console`.
+# With a 3270-only connection set MVS_HTTP_CHECK=off (or let the probe fail once).
+function Test-HttpConsole {
+    if ($script:S.HttpCheck -eq 'off') { return $false }
+    if ($script:S.HttpCheck -eq 'on') { return $true }
+    if ($script:S.HttpState -eq 'up') { return $true }
+    if ($script:S.HttpState -eq 'down') { return $false }
+    try {
+        $url = 'http://{0}:{1}/' -f $script:S.Host, $script:S.Http
+        $null = Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 2
+        $script:S.HttpState = 'up'; return $true
+    } catch {
+        $script:S.HttpState = 'down'
+        Write-Verbose2 ("http console on {0}:{1} is not reachable - running 3270-only" -f $script:S.Host, $script:S.Http)
+        return $false
+    }
+}
+
 function Get-ConsoleTail([int]$count) {
+    if (-not (Test-HttpConsole)) { return @() }
     $url = 'http://{0}:{1}/cgi-bin/tasks/syslog' -f $script:S.Host, $script:S.Http
     $body = 'msgcount={0}&norefresh=1' -f $count
     $resp = Invoke-WebRequest -Uri $url -Method Post -Body $body -UseBasicParsing -TimeoutSec 10
@@ -405,6 +443,7 @@ function Get-ConsoleTail([int]$count) {
 }
 
 function Invoke-HttpConsole([string]$command) {
+    if (-not (Test-HttpConsole)) { return @() }
     $url = 'http://{0}:{1}/cgi-bin/tasks/syslog' -f $script:S.Host, $script:S.Http
     $body = 'command=' + [Uri]::EscapeDataString($command)
     try {

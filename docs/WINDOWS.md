@@ -106,6 +106,13 @@ fc.exe /b hello.jcl test1.out        # must be identical
 
 Then, in Neovim: `:MvsHealth`, `:MvsList HERC01.*.JCL`, edit, `:w`.
 
+## 5.5 3270-only connections
+
+If the box is reachable only on 3270, add `http_check = off` to `.mvs3270` (or set
+`$env:MVS_HTTP_CHECK='off'`). The CLI then does no HTTP at all: logoff is verified from the screen
+(`Logon ===>` panel), console hints are skipped, and `console` reports that the console is
+unreachable. Everything else — listings, transfers, two-phase writes, attach mode — is unaffected.
+
 ## 6. Windows-specific notes
 
 - **Line endings.** `mvs.ps1` normalises everything to LF before hashing or uploading (IND$FILE can

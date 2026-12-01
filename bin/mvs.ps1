@@ -344,6 +344,9 @@ function Invoke-Submit([string]$deck) {
 }
 
 function Invoke-Console([string]$command) {
+    if (-not (Test-HttpConsole)) {
+        Emit-Error ("the Hercules HTTP console ({0}:{1}) is not reachable - console commands need it" -f $script:S.Host, $script:S.Http) 2
+    }
     $lines = Invoke-HttpConsole $command
     if ($lines) { $lines | ForEach-Object { Write-Output $_ } }
 }
@@ -369,6 +372,7 @@ function Read-ConfigFile([string]$path) {
             'host'        { $script:S.Host = $val }
             'port'        { $script:S.Port = [int]$val }
             'http'        { $script:S.Http = [int]$val }
+            'http_check'  { $script:S.HttpCheck = $val }
             'user'        { $script:S.User = $val }
             'pass'        { $script:S.Pass = $val }
             'pass_env'    { $script:S.Pass = [Environment]::GetEnvironmentVariable($val) }

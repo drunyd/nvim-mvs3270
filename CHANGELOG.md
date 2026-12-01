@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1
+
+- **3270-only connections.** The Hercules HTTP console (8038) is now genuinely optional: it is probed
+  once (`MVS_HTTP_CHECK=auto|on|off`, new `.mvs3270` key `http_check`), and when it is unreachable the
+  logoff is verified from the screen (TK4- logo / `Logon ===>` panel) with a longer wait, console hints
+  are skipped, and `:MvsConsole` says why it cannot work. Measured with 8038 disabled: `health` 2.1 s,
+  `list` 2.3 s, `read` 2.3 s — identical to the normal path, and no false "logoff could not be
+  verified" warnings.
+- Fixed the logoff screen check: it looked for `ENTER USERID`/`Hercules Version`, but TK4- returns to
+  the logo screen with a `Logon ===>` prompt, so 3270-only setups waited for the timeout.
+- Implemented for both the bash and the PowerShell CLI.
+
 ## 0.3.0
 
 - **Windows support.** `bin/mvs.ps1` + `lib/session.ps1` implement the whole CLI surface

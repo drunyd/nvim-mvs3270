@@ -40,6 +40,7 @@ metadata.
 | `MVS_QUIET` | `--quiet` | `0` | silence progress |
 | `MVS_PAGE_DELAY` | — | unset | optional extra settle time after paging |
 | `MVS_ATTACH` | `--attach` | — | script port of an existing emulator session to borrow |
+| `MVS_HTTP_CHECK` | — | `auto` | `auto`/`on`/`off`: whether the 8038 console may be used |
 
 `--config FILE` reads the same `key = value` file the plugin uses (`.mvs3270`): `host`, `port`,
 `http`, `user`, `pass`, `pass_env`, `pass_cmd`, `model`, `backend` (parsed, only `scriptport`
@@ -47,6 +48,20 @@ exists today). Values override the environment.
 
 Exit codes: `0` ok · `1` error · `2` usage · `3` auth or userid-in-use · `4` host unreachable ·
 `5` transfer failed · `6` conflict (host copy changed since the client read it).
+
+### 2.2 The HTTP console is optional
+
+Only the 3270 port is required. Port 8038 is used for three things, all of which degrade gracefully:
+
+| use | without 8038 |
+|---|---|
+| logoff verification (`IEF126I` in the console log) | verified from the screen instead (`Logon ===>` / TK4- logo), with a longer wait |
+| hints on logon failures (`IKJ605I`, `IKT108I`) | omitted |
+| `console "<cmd>"` | reports that the console is unreachable |
+
+`MVS_HTTP_CHECK=auto` (default) probes once (2 s) and caches the answer; `off` skips the probe
+entirely (pure 3270), `on` assumes it works. Measured with a 3270-only connection: `health` 2.1 s,
+`list` 2.3 s, `read` 2.3 s — the same as with the console available.
 
 ### 2.1 Attach mode
 

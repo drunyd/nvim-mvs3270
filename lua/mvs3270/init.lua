@@ -59,7 +59,8 @@ function M.show_config()
     ("emulator   : %s"):format(M.config.emulator or "s3270"),
     ("project    : %s"):format(M.project.path or "(none found)"),
     ("looked from: %s"):format(M.project.from or project_start()),
-    ("host       : %s:%s (http %s)"):format(M.config.host, M.config.port, M.config.http),
+    ("host       : %s:%s (http %s, %s)"):format(M.config.host, M.config.port,
+      M.config.http, M.config.http_check or "auto"),
     ("user       : %s"):format(M.config.user),
     ("mode       : %s%s"):format(M.config.mode or "worker",
       (M.config.mode == "attach") and (" (port " .. tostring(M.config.attach_port) .. ")") or ""),
@@ -82,7 +83,7 @@ M.project = { path = nil, values = nil }
 local PROJECT_KEYS = {
   "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
-  "cli_kind", "cli_path", "emulator",
+  "cli_kind", "cli_path", "emulator", "http_check",
 }
 
 --- Where to start looking for `.mvs3270`: the directory of the current buffer if it
@@ -127,6 +128,7 @@ sync_cli = function()
       MVS_HOST = M.config.host,
       MVS_PORT = tostring(M.config.port),
       MVS_HTTP = tostring(M.config.http),
+      MVS_HTTP_CHECK = M.config.http_check or "auto",
       MVS_USER = M.config.user,
       MVS_PASS = M.config.pass or "",
       MVS_MODEL = tostring(M.config.model),

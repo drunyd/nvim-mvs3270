@@ -7,7 +7,8 @@ cli_kind  = auto            # auto | bash | powershell (auto = by platform)
 mode      = worker          # worker = own session, attach = borrow an emulator session
 host      = 192.168.1.142
 port      = 3270
-http      = 8038            # Hercules HTTP console (console commands, job messages)
+http      = 8038            # Hercules HTTP console - OPTIONAL (see docs/CLI.md §2.2)
+http_check = auto           # auto | on | off; off = 3270-only, no console traffic
 model     = 4               # 3270 model: 2=80x24, 3=80x32, 4=80x43, 5=132x27
 user      = HERC01
 mask      = HERC01.*.JCL    # default for :MvsList

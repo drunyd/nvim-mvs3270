@@ -453,6 +453,7 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       host) MVS_HOST="$val" ;;
       port) MVS_PORT="$val" ;;
       http) MVS_HTTP="$val" ;;
+      http_check) MVS_HTTP_CHECK="$val" ;;
       user) MVS_USER="$val" ;;
       pass) MVS_PASS="$val" ;;
       pass_env) eval "MVS_PASS=\${$val:-}" ;;

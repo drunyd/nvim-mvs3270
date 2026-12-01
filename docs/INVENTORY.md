@@ -36,6 +36,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `:MvsDiff` (diff -u) | yes | n/a (plugin side) | yes |
 | card-reader submit | yes | yes (unverified) | yes |
 | console commands (8038 `/`) | yes | yes (unverified) | yes |
+| works with a 3270-only connection | yes (`http_check = off`) | yes (unverified) | yes |
 
 ## Known gaps
 
