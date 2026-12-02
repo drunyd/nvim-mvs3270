@@ -229,6 +229,15 @@ JSON=0
 check "put --json exits 0"                 '[ $rc = 0 ]'
 check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
 
+echo "== project file discovery (no --config needed)"
+# the helper lives in lib/session.sh, which this test replaces with stubs - take the
+# function definition only, the surrounding file needs a real emulator
+eval "$(awk '/^mvs_find_config\(\)/,/^}/' "$HERE/lib/session.sh")"
+mkdir -p "$WORK/proj/sub/deeper"
+printf 'mask = HERC01.*.JCL\nuser = HERC01\n' > "$WORK/proj/.mvs3270"
+( cd "$WORK/proj/sub/deeper" && mvs_find_config ) > "$WORK/discovered" 2>&1
+check "walks up to .mvs3270"               'grep -qx "$WORK/proj/.mvs3270" "$WORK/discovered"'
+
 echo "== manifest touch after single put"
 python3 - <<'PY'
 import json

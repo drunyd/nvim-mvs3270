@@ -63,6 +63,13 @@ Only the 3270 port is required. Port 8038 is used for three things, all of which
 entirely (pure 3270), `on` assumes it works. Measured with a 3270-only connection: `health` 2.1 s,
 `list` 2.3 s, `read` 2.3 s — the same as with the console available.
 
+### 2.0 Finding the project file
+
+Without `--config`, `bin/mvs` walks up from the working directory looking for `.mvs3270`
+(or `.mvs3270rc`) - the same rule the plugin uses. So inside a project folder the plain
+`mvs export`, `mvs status`, `mvs sync` pick up host/user/pass/mask and the mirror keys
+without arguments. `--config FILE` still wins when given.
+
 ### 2.1 Attach mode
 
 `--attach PORT` (or `MVS_ATTACH=PORT`) drives an **existing** emulator session instead of logging on:

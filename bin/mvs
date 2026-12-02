@@ -330,8 +330,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Project file discovery: walk up from the cwd for .mvs3270 / .mvs3270rc, exactly like
+# the Neovim plugin does, so `mvs export` in a project directory needs no --config.
+if [ -z "${CONFIG_FILE:-}" ]; then
+  CONFIG_FILE=$(mvs_find_config) || CONFIG_FILE=""
+  [ -n "$CONFIG_FILE" ] && _log_add "config: $CONFIG_FILE (discovered)"
+fi
+
 # project/session config file: "key = value", # comments. Keys: backend (ignored here),
-# host, port, http, user, pass, pass_env, pass_cmd, model.
+# host, port, http, user, pass, pass_env, pass_cmd, model, mask, mirror_*.
 if [ -n "${CONFIG_FILE:-}" ]; then
   if [ ! -r "$CONFIG_FILE" ]; then echo "cannot read config $CONFIG_FILE" >&2; exit 2; fi
   while IFS= read -r line || [ -n "$line" ]; do

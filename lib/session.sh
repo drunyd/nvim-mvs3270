@@ -549,6 +549,21 @@ mvs_console() { # MVS console command; "/" prefix = guest OS, no prefix = Hercul
     | grep -av '^HHC00008I'
 }
 
+# ---------------------------------------------------------------- project file discovery
+# Walk up from the cwd for .mvs3270 / .mvs3270rc - the same rule the Neovim plugin uses,
+# so `mvs export` inside a project directory needs no --config argument.
+mvs_find_config() {
+  local dir="${1:-$PWD}"
+  while :; do
+    local name
+    for name in .mvs3270 .mvs3270rc; do
+      [ -r "$dir/$name" ] && { printf '%s' "$dir/$name"; return 0; }
+    done
+    [ "$dir" = "/" ] && return 1
+    dir=$(dirname "$dir")
+  done
+}
+
 # ---------------------------------------------------------------- stuck-userid recovery
 # A TSO session whose terminal disappears (closed window, killed emulator, a plugin run
 # that died mid-panel) stays "WAITING FOR RECONNECT" and the userid answers "IN USE"
