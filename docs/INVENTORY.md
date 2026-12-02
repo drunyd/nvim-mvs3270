@@ -19,6 +19,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `docs/CLI.md` | interface spec for any implementation | written |
 | `docs/WINDOWS.md` | Windows setup + first-run checklist | written |
 | `docs/TK5.md` | TK5/ISPF logon + logoff, stranded userid recovery, ports | live-verified |
+| `docs/TODO.md` | open items: install-file import, big-library export, dotted specs, PowerShell parity | note |
 | `docs/MIRROR.md` | project mirror: bulk get/save-back, manifest, selection | implemented (bash) |
 | `lib/mirror.sh` | export/status/which/put/sync + manifest | implemented, offline-tested |
 | `lua/mvs3270/picker.lua` | multi-select picker (all preselected) | implemented, offline-tested |

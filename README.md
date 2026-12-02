@@ -543,6 +543,13 @@ driven through the emulator's `Transfer()` action. TK4- ships IND$FILE, so nothi
 on the host. Design notes, measured timings and every trap hit on the way are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`m0/NOTES.md`](m0/NOTES.md).
 
+## Roadmap
+
+Open work is tracked in [`docs/TODO.md`](docs/TODO.md): importing install files from the laptop
+into new datasets, exporting from libraries with 100+ members without a scrolling picker,
+dotted `DS.MEMBER` specs (only `DS(MEMBER)` works today), and bringing the PowerShell CLI up to
+the bash one.
+
 ## Tests
 
 Two suites, no configuration needed beyond a host:
