@@ -85,6 +85,13 @@ Saving a file inside the mirror with `:w` uploads it again (conflict-guarded;
 set `mirror_autosave = false` to require :MvsPut). `:MvsSync` pushes every
 changed file in one session.
 
+Picker keys (also used by :MvsSync):
+    <Space>   toggle the row (on a dataset: all its members)
+    a / n     select all / none
+    i         invert
+    <CR>      run with the selection
+    q, <Esc>  cancel
+
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
     mirror_autosave     = true     :w pushes the file back

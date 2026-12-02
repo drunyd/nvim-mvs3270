@@ -4,11 +4,13 @@ Edit MVS datasets from Neovim. Browses a catalog with mainframe-style masks, ope
 buffers, writes them back over **IND$FILE**, submits JCL and shows operator/job messages — all
 through an `s3270`-family 3270 emulator, with no software to install on the mainframe.
 
-Built and tested against **TK4- (MVS 3.8j under Hercules)** with `c3270`/`s3270` 4.5. The 3270 side
+Built and tested against **TK4-** and **TK5** (MVS 3.8j under Hercules) with `c3270`/`s3270` 4.5. The 3270 side
 is behind a small documented interface, so a Windows/PCOMM backend (or a real z/OS system) can be
 added without touching the plugin (`docs/CLI.md` §7).
 
 ## Features
+
+**One member at a time**
 
 - `:MvsList` — pick a dataset, then a member, and it opens in a buffer.
 - Masks in the way you expect on a mainframe: `HERC01.*.JCL`, `HERC01.T*`, `HERC01.*.AS?`.
@@ -18,6 +20,19 @@ added without touching the plugin (`docs/CLI.md` §7).
 - `:MvsMessages` — when an upload/download fails, the last screen, the command and the host console
   tail are one command away.
 - `:MvsTso`, `:MvsSubmit` (3505 card reader), `:MvsConsole` (Hercules HTTP console).
+
+**Whole datasets, as plain files** (the *project mirror*)
+
+- `:MvsExport HERC01.*` — pick datasets and members from a list (everything preselected) and
+  download them: a PDS becomes a folder, its members become files, a sequential dataset becomes a
+  file.
+- `:MvsStatus` — which local files are modified / new / missing.
+- `:MvsSync` — pick the changed files and push them back **in one session**; `:MvsPut` pushes just
+  the current file. Saving a mirrored file with `:w` pushes it automatically.
+- `grep -r`, `git diff`, `rg`, LSP, formatters — everything works, because they are ordinary files.
+
+**General**
+
 - Per-folder `.mvs3270` config: which machine, which userid, which password, which mask.
 - `bin/mvs` also works standalone from the shell (same JSON interface the plugin uses).
 
@@ -28,7 +43,7 @@ added without touching the plugin (`docs/CLI.md` §7).
 | Neovim | 0.10+ (`vim.system`, `vim.ui.select`) |
 | 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Linux `s3270`/`x3270` package, Windows `s3270.exe`/`wc3270.exe` |
 | Helper CLI | bundled: `bin/mvs` (bash + `curl`) on Linux/macOS, `bin/mvs.ps1` (PowerShell) on Windows |
-| Host | anything with IND$FILE and TSO; developed against TK4- 3.8j |
+| Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j) |
 
 The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
 [`docs/WINDOWS.md`](docs/WINDOWS.md).
@@ -42,50 +57,66 @@ Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
 ```lua
 {
   "drunyd/nvim-mvs3270",
-  version = "^0.3",              -- latest tag series; omit it to follow `main`
+  version = "^0.5",              -- latest tag series; omit it to follow `main`
   main = "mvs3270",              -- -> require("mvs3270").setup(opts)
   opts = {},
 }
 ```
 
-Full spec with the command list and keymaps (the form used in a LazyVim config):
+Full spec, the form used in a LazyVim config (commands are stubbed by lazy and load the plugin on
+first use, keymaps included):
 
 ```lua
 return {
   {
     "drunyd/nvim-mvs3270",
-    version = "^0.3",            -- 0.3.x = Windows/PowerShell + 3270-only support
+    version = "^0.5",            -- 0.5.x = TK5/ISPF + project mirror + recover
     main = "mvs3270",
-    -- commands are stubbed by lazy and load the plugin on first use
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut",
       "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
-      { "<leader>m",  "",                     desc = "+mvs" },
-      { "<leader>ml", "<cmd>MvsList<cr>",     desc = "List datasets (mask)" },
-      { "<leader>me", "<cmd>MvsEdit<cr>",     desc = "Edit member" },
-      { "<leader>mw", "<cmd>MvsWrite<cr>",    desc = "Write member to MVS" },
-      { "<leader>md", "<cmd>MvsDiff<cr>",     desc = "Diff vs host copy" },
-      { "<leader>mm", "<cmd>MvsMessages<cr>", desc = "Last operation messages" },
-      { "<leader>mi", "<cmd>MvsInfo<cr>",     desc = "Dataset attributes" },
-      { "<leader>mt", "<cmd>MvsTso<cr>",      desc = "Run TSO command" },
-      { "<leader>mj", "<cmd>MvsSubmit<cr>",   desc = "Submit JCL deck" },
-      { "<leader>mc", "<cmd>MvsConfig<cr>",   desc = "mvs3270 config" },
+      { "<leader>m",  "",                    desc = "+mvs" },
+      -- one member at a time
+      { "<leader>ml", "<cmd>MvsList<cr>",    desc = "List datasets (mask)" },
+      { "<leader>me", "<cmd>MvsEdit<cr>",    desc = "Edit member" },
+      { "<leader>mw", "<cmd>MvsWrite<cr>",   desc = "Write member to MVS" },
+      { "<leader>mD", "<cmd>MvsDiff<cr>",    desc = "Diff vs host copy" },
+      { "<leader>mm", "<cmd>MvsMessages<cr>",desc = "Last operation messages" },
+      { "<leader>mi", "<cmd>MvsInfo<cr>",    desc = "Dataset attributes" },
+      -- project mirror
+      { "<leader>mg", "<cmd>MvsExport<cr>",  desc = "Bulk get (pick datasets/members)" },
+      { "<leader>ms", "<cmd>MvsStatus<cr>",  desc = "Local changes vs manifest" },
+      { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
+      { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
+      -- the rest
+      { "<leader>mt", "<cmd>MvsTso<cr>",     desc = "Run TSO command" },
+      { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
+      { "<leader>mc", "<cmd>MvsConfig<cr>",  desc = "mvs3270 config" },
+      { "<leader>mh", "<cmd>MvsHealth<cr>",  desc = "Connection check" },
     },
     opts = {},                   -- == require("mvs3270").setup({})
   },
 }
 ```
 
-> **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI** — on
-> Windows the plugin would fail with "cannot run". Use `^0.3` (or drop `version` entirely).
+> **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
+> `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF. Use `^0.5` (or drop `version`).
 
 Developing locally, point lazy at the checkout instead:
 
 ```lua
 { dir = "~/projects/mainframe/nvim-mvs3270", name = "nvim-mvs3270", dev = true }
+```
+
+### Plain `vim.pack` / `:packadd`
+
+```lua
+vim.pack.add({ "https://github.com/drunyd/nvim-mvs3270" })
+require("mvs3270").setup({})        -- optional: .mvs3270 covers the usual cases
 ```
 
 ## Quick start
@@ -105,6 +136,16 @@ require("mvs3270").setup({
 :MvsMessages                " if anything went wrong
 ```
 
+Or work on whole datasets as files:
+
+```
+:MvsExport HERC01.*         " picker (all selected) -> mvs/HERC01.PRACTICE.JCL/FIRST ...
+  ... edit any file ...
+:w                          " pushes that file back (two-phase, conflict-guarded)
+:MvsStatus                  " what changed locally
+:MvsSync                    " push the selected changed files in one session
+```
+
 ## Project configuration — `.mvs3270`
 
 Put a `.mvs3270` file in a project folder; the plugin walks up from **the current buffer's directory**
@@ -113,17 +154,32 @@ can point at a different machine and account without touching your Neovim config
 applies it immediately; `:MvsConfig` shows which file was used and from where it looked.
 
 ```ini
-backend   = scriptport      # only c3270/s3270 today; pcomm planned
-mode      = worker          # or: attach  (borrow your own c3270 session, see below)
+# --- connection ---------------------------------------------------------
 host      = 192.168.1.142
-port      = 3270
-http      = 8038
-model     = 4
+port      = 3271            # TK5: 3271 | TK4-: 3270
+http      = 8039            # Hercules console: TK5 8039 | TK4- 8038 (optional)
+http_check = auto           # auto | on | off  (off = 3270 only, no console traffic)
+model     = 4               # 2=80x24, 3=80x32, 4=80x43, 5=132x27
 user      = HERC01
-mask      = HERC01.*.JCL
-pass      = secret          # or pass_env = MVS_PASS, or pass_cmd = pass show mvs/herc01
-two_phase = true
-backup    = true
+mask      = HERC01.*.JCL    # default for :MvsList and :MvsExport
+
+# --- credentials: exactly one of these ----------------------------------
+pass      = secret          # simplest; this file is gitignored
+# pass_env = MVS_PASS
+# pass_cmd = pass show mvs/herc01
+
+# --- session ------------------------------------------------------------
+mode      = worker          # worker = own short session | attach = borrow c3270
+# attach_port = 4000
+
+# --- writes -------------------------------------------------------------
+two_phase = true            # temp member -> verify -> rotate -> RENAME
+backup    = true            # keep the host version before overwriting
+
+# --- project mirror (bulk get / put) ------------------------------------
+mirror_root         = mvs   # folder that holds the mirror
+mirror_autosave     = true  # :w on a mirrored file pushes it back
+mirror_check_remote = false # also compare hashes with the host on :MvsSync
 ```
 
 Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
@@ -172,30 +228,82 @@ Details and the test recipe: `docs/TK5.md`. Typical ports: `port = 3271`, `http 
 
 ## Project mirror (bulk get / bulk put)
 
-Instead of opening one member at a time you can mirror a whole set of datasets into the
-project folder:
-
-```
-mvs export 'HERC01.*.JCL'      # PDS -> folder, members -> files, SEQ -> file
-mvs status                     # modified / new / missing / clean
-mvs sync                       # push everything that changed, one session
-mvs put mvs/HERC01.PRACTICE.JCL/HELLO   # push one file
-```
-
-The layout is plain files, so everything works with normal tools (`grep -r`, `git diff`):
+Instead of opening one member at a time, mirror a whole set of datasets into the project folder.
+The mapping is deliberately boring: **a PDS is a directory, a member is a file, a sequential
+dataset is a file.**
 
 ```
 mvs/
-  .mvs-mirror.json          # hashes + DCB attributes (gitignored, regenerable)
+  .mvs-mirror.json          # sha256 + DCB attributes per file (gitignored, regenerable)
   HERC01.PRACTICE.JCL/      # a PDS
-    HELLO
+    FIRST
     LIST
+  HERC01.TEST.CNTL/         # an empty PDS: the directory is recorded in the manifest
   HERC01.PRACTICE.LOG       # a sequential dataset
 ```
 
-In Neovim: `:MvsExport` (pick datasets/members, everything preselected), `:MvsStatus`,
-`:MvsSync` (pick which changed files to push), `:MvsPut`. Saving a file inside the mirror
-with `:w` pushes it back automatically (`mirror_autosave`, default on).
+Everything else then works: `grep -r`, `git diff`, `rg`, LSP, formatters, your own scripts.
+
+### Get: `:MvsExport [mask]`
+
+```
+:MvsExport                  " uses `mask` from .mvs3270
+:MvsExport HERC01.*         " explicit mask
+```
+
+One logon lists the mask (`LISTC` + one `LISTDS … MEMBERS` per dataset), then a picker opens with
+**everything already selected**:
+
+```
+[x] HERC01.PRACTICE.JCL          PO FB
+      [x] FIRST
+      [x] LIST
+[x] HERC01.TEST.CNTL             PO FB
+[ ] HERC01.TEST.LOADLIB          PO U   (not text - skipped by default)
+```
+
+Picker keys: `<Space>` toggle (on a dataset row: all its members), `a` all, `n` none, `i` invert,
+`<CR>` download the selection, `q`/`<Esc>` cancel. Downloading happens in the same session as the
+listing; unchanged files are not re-fetched unless you pass `--force` on the CLI.
+
+### Work locally
+
+Edit any file in `mvs/` with any tool. `:MvsStatus` compares each file with the hash recorded at
+download time and prints `modified` / `new` / `missing` / `clean` in a scratch buffer.
+
+### Put back: `:MvsSync`, `:MvsPut`, or just `:w`
+
+| how | what it pushes |
+|---|---|
+| `:w` on a file in the mirror | that one file, immediately (`mirror_autosave = true`, the default) |
+| `:MvsPut [file]` | that one file (useful with autosave off) |
+| `:MvsSync` | picker over the **changed** files only, all selected → push the selection |
+| `:MvsSync!` / `:MvsPut!` | same, ignoring a conflict (host copy changed) |
+
+`:MvsSync` is a single CLI invocation, so a 10-file push is one logon, not ten. Each file goes
+through the same two-phase path as `:MvsWrite` (temp member → byte-verify → rotate → `RENAME`) and
+is guarded by the hash from the manifest, so a member someone else changed on the host stops with
+`conflict` (exit 6) instead of being overwritten.
+
+Binary members never travel: `RECFM=U`/`VB` datasets, and *any* member whose content has NULs or a
+high share of non-printable bytes (ISPF profiles are `RECFM=FB` and binary), are recorded as
+`skipped` in the manifest and cannot be uploaded by accident.
+
+### From the shell
+
+```sh
+mvs export 'HERC01.*.JCL'                 # or: mvs export   (uses `mask`)
+mvs export 'HERC01.*' --select DS.A,DS.B/M1 --exclude DS.C
+mvs export 'HERC01.*' --list              # detail only, no transfers
+mvs status                                # clean/modified/new/missing
+mvs sync --dry-run                        # what would be pushed
+mvs sync --select DS.A/M1                 # subset
+mvs put mvs/HERC01.PRACTICE.JCL/FIRST     # one file
+mvs which mvs/HERC01.PRACTICE.JCL/FIRST   # -> DS/member (or "new")
+```
+
+The CLI finds `.mvs3270` by walking up from the working directory, so inside a project folder none of
+these need `--config`. Exit code `7` means "bulk operation finished with some failures".
 
 ## Commands
 
@@ -212,9 +320,45 @@ with `:w` pushes it back automatically (`mirror_autosave`, default on).
 | `:MvsTso "CMD"` | run a TSO command, output in a scratch window |
 | `:MvsSubmit [file]` | submit a JCL deck through the 3505 card reader |
 | `:MvsConsole "/d a,l"` | MVS console command via the Hercules HTTP console |
-| `:MvsConfig` | effective configuration and its source |
+| `:MvsExport [mask]` | bulk get: pick datasets/members, download into the mirror |
+| `:MvsStatus` | local mirror vs manifest (modified / new / missing / clean) |
+| `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
+| `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
+| `:MvsConfig` | effective configuration, mirror root and its source |
 | `:MvsReload` | re-read `.mvs3270` |
 | `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
+
+## Keybindings
+
+There are no default mappings — the plugin only defines commands, so nothing collides with your
+config. A suggested `<leader>m` set (the same one as in the lazy spec above):
+
+```lua
+vim.keymap.set("n", "<leader>ml", "<cmd>MvsList<cr>",   { desc = "MVS: list datasets" })
+vim.keymap.set("n", "<leader>me", "<cmd>MvsEdit<cr>",   { desc = "MVS: edit member" })
+vim.keymap.set("n", "<leader>mw", "<cmd>MvsWrite<cr>",  { desc = "MVS: write member" })
+vim.keymap.set("n", "<leader>mD", "<cmd>MvsDiff<cr>",   { desc = "MVS: diff vs host" })
+
+vim.keymap.set("n", "<leader>mg", "<cmd>MvsExport<cr>", { desc = "MVS: bulk get" })
+vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local status" })
+vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
+vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
+
+vim.keymap.set("n", "<leader>mm", "<cmd>MvsMessages<cr>", { desc = "MVS: last messages" })
+vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connection check" })
+vim.keymap.set("n", "<leader>mc", "<cmd>MvsConfig<cr>",   { desc = "MVS: config" })
+```
+
+Inside a picker (`:MvsExport`, `:MvsSync`):
+
+| key | does |
+|---|---|
+| `<Space>` | toggle the row (on a dataset: all its members) |
+| `j` / `k`, `<Tab>` / `<S-Tab>` | move |
+| `a` / `n` | select all / none |
+| `i` | invert |
+| `<CR>` | run with the selection |
+| `q`, `<Esc>` | cancel |
 
 ## Masks
 
@@ -243,24 +387,27 @@ log off, and no "may still be logged on" warning is issued.
 
 ### Recovering a wedged userid (no IPL needed)
 
-`userid IN USE` now distinguishes the two causes: if the host log shows a session that was never
-logged off, the message says so — *"already has a TSO session (logged on in another terminal?) - use
-attach mode or log off that session"*; otherwise it says the session is stranded and how to clear it.
+`userid IN USE` distinguishes the two causes: if the host log shows a session that was never logged
+off, the message says so — *"already has a TSO session (logged on in another terminal?) - use attach
+mode or log off that session"*; otherwise it says the session is stranded.
 
 If you see `userid IN USE`, `TOO MANY ATTEMPTS`, `IKT108I WAITING FOR RECONNECT` or a terminal that
-answers `INPUT NOT RECOGNIZED`, the TSO subtask is holding a session. Clear it from the MVS console
-(the Hercules HTTP console on port 8038 takes `/`-prefixed MVS commands):
+answers `INPUT NOT RECOGNIZED`, the TSO address space is holding the session and JES2 cannot cancel
+it (`$C … NON-CANCELABLE`). Restart TCAS from the console:
 
 ```sh
-curl -s -X POST --data-urlencode 'command=/p tso' http://HOST:8038/cgi-bin/tasks/syslog
-# wait for "ENDED", then
-curl -s -X POST --data-urlencode 'command=/s tso' http://HOST:8038/cgi-bin/tasks/syslog
+bin/mvs recover          # drives the Hercules HTTP console for you
 ```
 
-TCAS re-initialises, every TSO session and attempt counter is dropped, and the userid is usable
-again in a few seconds. `P TSO` may ask `IKT012D ... SPECIFY 'U' OR 'DUMP'`; reply with
-`/r 00,u`. This is a TSO restart, not a system restart: JES2, VTAM and running batch jobs are
-untouched.
+```
+P TSO      -> IKT010D  n USERS ACTIVE, REPLY 'SIC' OR 'FSTOP'
+R nn,SIC   -> sessions ended (may ask again: IKT012D — reply 'U')
+S TSO      -> IKT007I TCAS ACCEPTING LOGONS
+```
+
+`recover` needs the HTTP console (`http = 8039` on TK5, `8038` on TK4-) and ends **all** TSO
+sessions on the system. It is a TSO restart, not a system restart: JES2, VTAM and running batch jobs
+are untouched. The manual equivalent is in [`docs/TK5.md`](docs/TK5.md).
 
 ## Diagnostics
 
@@ -278,11 +425,18 @@ bin/mvs health | list [mask] | members DS | info DS
 bin/mvs read 'DS(MEM)' [file] | write 'DS(MEM)' file [--expect-hash H] [--two-phase] [--force]
 bin/mvs hash 'DS(MEM)' | delete 'DS(MEM)'
 bin/mvs tso "CMD" | submit deck.jcl | console "/d a,l" | log [lines]
---json on every command, --config FILE for a project file
+
+# project mirror (one session per batch, not one per file)
+bin/mvs export [mask] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--list]
+bin/mvs status [--remote] | sync [--select …] [--exclude …] [--force] [--dry-run]
+bin/mvs put <path> [--force] | which <path>
+
+bin/mvs recover | --json on every command | --config FILE (else .mvs3270 is found upward)
 ```
 
-One command = one emulator session (logon → work → verified logoff), ~2 s each. The full interface,
-the exact action sequences and the platform gotchas are in [`docs/CLI.md`](docs/CLI.md).
+One command = one emulator session (logon → work → verified logoff), ~2 s each; bulk commands do the
+whole batch inside a single session. The full interface, the exact action sequences and the platform
+gotchas are in [`docs/CLI.md`](docs/CLI.md), the mirror in [`docs/MIRROR.md`](docs/MIRROR.md).
 
 ## How it works, briefly
 
@@ -294,35 +448,50 @@ on the host. Design notes, measured timings and every trap hit on the way are in
 
 ## Tests
 
-The tests run headless against a **real** host and create/delete temporary members:
+Two suites, no configuration needed beyond a host:
 
 ```sh
-export MVS_PASS=...            # TSO password
-nvim --headless --clean --cmd "set rtp+=$PWD" -l test/smoke.lua     # API: list/read/write/delete
-nvim --headless --clean --cmd "set rtp+=$PWD" -l test/buffer.lua    # edit -> :write -> read back
-nvim --headless --clean --cmd "set rtp+=$PWD" -l test/safety.lua    # hash guard, conflict, messages
-nvim --headless --clean --cmd "set rtp+=$PWD" -l test/safety2.lua   # buffer-level guard, force, diff
-nvim --headless --clean --cmd "set rtp+=$PWD" -l test/project.lua   # .mvs3270 + mask search
+# offline: fake MVS host + fake CLI, no credentials, ~5 s
+./test/run-offline.sh
+
+# live: needs a reachable system; creates and deletes temp members
+MVS_HOST=192.168.1.142 MVS_PORT=3271 MVS_HTTP=8039 \
+MVS_USER=HERC01 MVS_PASS=... ./test/run-live.sh
+```
+
+`run-offline.sh` covers the mirror logic (including two-phase rotation and conflict detection against
+a simulated host), the plugin's CLI wiring and the picker key handling. `run-live.sh` runs
+`smoke` (API list/read/write/delete), `buffer` (`:MvsEdit` → `:w` → read back), `safety` +
+`safety2` (hash guard, conflict, force, diff), `diff`, `project` (`.mvs3270` + mask search) and then
+a small mirror smoke test. Individual tests:
+
+```sh
+nvim --headless --clean --cmd "set rtp+=$PWD" -l test/smoke.lua
 ```
 
 ## Layout
 
 ```
-plugin/mvs3270.lua      command registration
-lua/mvs3270/init.lua    config, API, buffers, pickers
-lua/mvs3270/cli.lua     bin/mvs --json subprocess wrapper
-lua/mvs3270/buf.lua     member buffers (mvs://, filetype, :w via acwrite)
-lua/mvs3270/project.lua .mvs3270 discovery/parsing
-lua/mvs3270/config.lua  defaults, nested groups, per-platform CLI resolution
-bin/mvs, lib/session.sh bash CLI + session primitives
+plugin/mvs3270.lua         command registration
+lua/mvs3270/init.lua       config, API, buffers, mirror flows, autosave
+lua/mvs3270/cli.lua        bin/mvs --json subprocess wrapper
+lua/mvs3270/buf.lua        member buffers (mvs://, filetype, :w via acwrite)
+lua/mvs3270/picker.lua     multi-select picker (datasets/members, changed files)
+lua/mvs3270/project.lua    .mvs3270 discovery/parsing
+lua/mvs3270/config.lua     defaults, nested groups, per-platform CLI resolution
+bin/mvs, lib/session.sh   bash CLI + session primitives (logon, panels, transfers)
+lib/mirror.sh             export/status/which/put/sync + the manifest
 bin/mvs.ps1, lib/mvs3270-core.ps1  PowerShell CLI + session primitives (Windows)
-doc/mvs3270.txt         :help mvs3270
-docs/CLI.md             interface spec for any implementation
-docs/WINDOWS.md         Windows setup and first-run checklist
-docs/INVENTORY.md       what exists and what is proven where
-ARCHITECTURE.md         design, decisions, roadmap
-m0/                     protocol research: spike script, notes, captured screens
-test/                   headless tests against a live host
+doc/mvs3270.txt            :help mvs3270
+docs/CLI.md                interface spec for any implementation
+docs/MIRROR.md             project mirror: layout, manifest, selection
+docs/TK5.md                TK5/ISPF logon+logoff, stranded userid recovery, ports
+docs/WINDOWS.md            Windows setup and first-run checklist
+docs/INVENTORY.md          what exists and what is proven where
+ARCHITECTURE.md            design, decisions, roadmap
+m0/                        protocol research: spike script, notes, captured screens
+test/run-offline.sh        fake host + fake CLI (no credentials)
+test/run-live.sh           the whole suite against a real system
 ```
 
 ## License
