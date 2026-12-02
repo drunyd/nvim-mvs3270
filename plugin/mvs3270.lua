@@ -1,8 +1,11 @@
 -- Command surface. Works with or without setup(); setup() only overrides defaults.
 local function m() return require("mvs3270") end
 
+-- Run setup() with defaults only when the user (or a test) has not done it already:
+-- config.cli is never a key, so testing it re-ran setup({}) on every command and threw
+-- away a programmatic configuration (host/port and everything else went back to default).
 local function ensure_setup()
-  if not m().config.cli then m().setup({}) end
+  if not m()._set_up then m().setup({}) end
   return m()
 end
 

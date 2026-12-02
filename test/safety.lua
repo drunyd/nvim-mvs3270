@@ -1,6 +1,5 @@
 -- Headless test: hash guard, two-phase write, conflict detection, diff, messages.
-local mvs = require("mvs3270")
-mvs.setup({ user = os.getenv("MVS_USER") or "HERC01", pass = os.getenv("MVS_PASS") })
+local mvs = dofile("test/helpers.lua").setup()
 
 local function run(fn)
   local done, res, err, code = false, nil, nil, nil

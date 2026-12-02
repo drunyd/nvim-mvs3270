@@ -19,10 +19,13 @@ M.resolved = { cmd = nil, label = nil }   -- the CLI command actually used
 
 local function root_dir()
   local src = debug.getinfo(1, "S").source:sub(2)
-  return vim.fn.fnamemodify(src, ":h:h:h")   -- .../lua/mvs3270/init.lua -> plugin root
+  -- ":p" matters: with a relative 'runtimepath' entry this would otherwise yield
+  -- "./bin/mvs", which breaks the moment a command changes the working directory.
+  return vim.fn.fnamemodify(src, ":p:h:h:h")   -- .../lua/mvs3270/init.lua -> plugin root
 end
 
 function M.setup(opts)
+  M._set_up = true
   M._setup_opts = vim.deepcopy(opts or {})
   M.config = vim.tbl_extend("force", vim.deepcopy(config.defaults), config.normalize(opts))
   if not M.config.pass then
@@ -238,7 +241,7 @@ M.write = with_pass(function(spec, lines, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
   local tmp = vim.fn.tempname()
-  vim.fn.writefile(lines, tmp)
+  vim.fn.writefile(lines or {}, tmp)
   local args = { "write", spec, tmp }
   if opts.force then
     table.insert(args, "--force")

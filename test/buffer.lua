@@ -1,7 +1,5 @@
 -- Headless test of the buffer round trip: MvsEdit -> modify -> :write -> read back.
-local mvs = require("mvs3270")
-mvs.setup({ user = os.getenv("MVS_USER") or "HERC01", pass = os.getenv("MVS_PASS"),
-            host = os.getenv("MVS_HOST") or "192.168.1.142" })
+local mvs = dofile("test/helpers.lua").setup()
 
 local function wait(ms, pred)
   return vim.wait(ms, pred, 100)

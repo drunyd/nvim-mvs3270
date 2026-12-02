@@ -1,7 +1,6 @@
 -- Headless test: :MvsDiff must show real hunks (vim.diff's ctx option used to make
 -- every diff report "no differences").
-local mvs = require("mvs3270")
-mvs.setup({})
+local mvs = dofile("test/helpers.lua").setup()
 local function run(fn)
   local done, r, e, c = false, nil, nil, nil
   fn(function(x, y, z) r, e, c, done = x, y, z, true end)

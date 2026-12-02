@@ -92,3 +92,12 @@ skipped and never uploaded. The same check refuses to overwrite a binary host co
 | `export` (mask, 8 datasets / 11 members) | 6 files mirrored, 7 skipped (2 binary datasets, 5 profile members) |
 | `:MvsExport`, `:MvsSync`, autosave `:w` | ok |
 | `recover` | restarted TSO, logon worked afterwards |
+
+## Running the test suite against it
+
+```bash
+MVS_HOST=192.168.1.142 MVS_PORT=3271 MVS_HTTP=8039 MVS_USER=HERC01 MVS_PASS=... \
+  ./test/run-live.sh
+```
+
+`./test/run-offline.sh` needs no host at all (fake MVS host + fake CLI).

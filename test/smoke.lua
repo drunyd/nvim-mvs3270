@@ -1,11 +1,6 @@
 -- Headless smoke test: requires MVS_PASS in the environment.
 --   MVS_PASS=... nvim --headless --clean --cmd "set rtp+=$PWD" -l test/smoke.lua
-local mvs = require("mvs3270")
-mvs.setup({
-  user = os.getenv("MVS_USER") or "HERC01",
-  pass = os.getenv("MVS_PASS"),
-  host = os.getenv("MVS_HOST") or "192.168.1.142",
-})
+local mvs = dofile("test/helpers.lua").setup()
 
 local function run(name, fn)
   local done, res, err = false, nil, nil
@@ -22,7 +17,13 @@ print(("health    %s"):format(h and h.status or "FAILED"))
 local l = run("list", function(cb) mvs.list("HERC01", cb) end)
 print(("list      %d datasets"):format(l and #l or -1))
 
-local lines = run("read", function(cb) mvs.read("HERC01.PRACTICE.JCL(HELLO)", cb) end)
+-- pick a member that actually exists on this system (TK4- has HELLO, TK5 has FIRST)
+local members = run("members", function(cb) mvs.members("HERC01.PRACTICE.JCL", cb) end)
+local member = (members and members[1] and members[1].name) or "HELLO"
+print(("dataset   HERC01.PRACTICE.JCL has %d member(s), using %s")
+  :format(members and #members or 0, member))
+
+local lines = run("read", function(cb) mvs.read("HERC01.PRACTICE.JCL(" .. member .. ")", cb) end)
 print(("read      %d lines, first: %s"):format(lines and #lines or -1,
   lines and lines[1]:sub(1, 40) or "-"))
 
