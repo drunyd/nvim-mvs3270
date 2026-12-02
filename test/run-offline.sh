@@ -14,6 +14,11 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/mirror_plugin.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== filetype of mirrored files"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/filetype.lua')" -c 'qa!' || fail=1
+
+echo
 echo "== picker"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/picker.lua')" -c 'qa!' || fail=1

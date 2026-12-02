@@ -93,9 +93,16 @@ Picker keys (also used by :MvsSync):
     <CR>      run with the selection
     q, <Esc>  cancel
 
+Filetypes: mirrored files get their filetype from the dataset qualifier (JCL,
+CNTL -> jcl; COBOL, CBL -> cobol; ASM -> asm; REXX, EXEC -> rexx) or, when the
+name says nothing, from the first lines ("//NAME JOB" -> jcl, "/* REXX */" ->
+rexx). Set `filetype_detect = false` to disable, `filetypes = { MYPROC = "jcl" }`
+to extend.
+
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
     mirror_autosave     = true     :w pushes the file back
     mirror_check_remote = false    also compare hashes with the host
+    filetype_detect     = true     set the filetype of mirrored files
 
  vim:tw=78:ts=8:noet:ft=help:norl:

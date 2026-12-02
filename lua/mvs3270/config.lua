@@ -26,6 +26,8 @@ M.defaults = {
   mirror_root = "mvs",       -- relative to the project directory
   mirror_autosave = true,    -- :w on a mirrored file pushes it back to MVS
   mirror_check_remote = false,
+  filetype_detect = true,    -- set the filetype of mirrored files from the dataset name
+  filetypes = nil,           -- extra map: { JCL = "jcl", MYPROC = "jcl" }
   -- helper CLI that talks to the emulator
   cli_kind = nil,         -- nil/"auto" -> pick by platform; "bash" | "powershell"
   cli_path = nil,         -- explicit script (bin/mvs or bin/mvs.ps1)
@@ -47,15 +49,16 @@ M.groups = {
   transfer = { two_phase = "two_phase", backup = "backup" },
   list = { mask = "mask" },
   mirror = { root = "mirror_root", autosave = "mirror_autosave",
-             check_remote = "mirror_check_remote" },
+             check_remote = "mirror_check_remote", filetype_detect = "filetype_detect",
+             filetypes = "filetypes" },
   cli = { kind = "cli_kind", path = "cli_path", command = "cli_command",
           page_delay = "page_delay", log_lines = "log_lines" },
   emulator = { binary = "emulator" },
   ui = { notifier = "notifier" },
 }
 
-local BOOL_KEYS = { two_phase = true, backup = true,
-                    mirror_autosave = true, mirror_check_remote = true }
+local BOOL_KEYS = { two_phase = true, backup = true, mirror_autosave = true,
+                    mirror_check_remote = true, filetype_detect = true }
 local NUM_KEYS = { port = true, http = true, model = true, attach_port = true, log_lines = true }
 
 local function as_bool(v)

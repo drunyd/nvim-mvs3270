@@ -181,6 +181,8 @@ backup    = true            # keep the host version before overwriting
 mirror_root         = mvs   # folder that holds the mirror
 mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
+filetype_detect     = true  # give mirrored files a filetype from the dataset name
+# filetypes = { SOMEQUAL = "jcl" }   # extra qualifier -> filetype
 ```
 
 Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
@@ -289,6 +291,33 @@ is guarded by the hash from the manifest, so a member someone else changed on th
 Binary members never travel: `RECFM=U`/`VB` datasets, and *any* member whose content has NULs or a
 high share of non-printable bytes (ISPF profiles are `RECFM=FB` and binary), are recorded as
 `skipped` in the manifest and cannot be uploaded by accident.
+
+### Syntax highlighting of mirrored files
+
+Exported files carry no `.jcl` extension, so the plugin sets the **filetype** for them and your
+syntax plugin (a JCL/COBOL/REXX syntax file) takes over from there. Three rules, in order:
+
+1. `filetypes` from your config — an explicit map wins;
+2. the dataset's last qualifier: `*.JCL`/`*.CNTL` → `jcl`, `*.COBOL`/`*.CBL` → `cobol`,
+   `*.ASM` → `asm`, `*.REXX`/`*.EXEC` → `rexx`, `*.PLI` → `pl1`, `*.FORT` → `fortran`;
+3. the content of the first lines: `//NAME JOB`, `//STEP EXEC PGM=`, `//DD DD …` → `jcl`,
+   `/* REXX */` → `rexx`, `NAME CSECT` → `asm`.
+
+Files outside the mirror, and files whose extension Neovim already recognised, are never touched.
+`mvs://` buffers (`:MvsEdit`) use the same rules.
+
+```lua
+require("mvs3270").setup({
+  filetype_detect = true,                        -- default; false turns it all off
+  filetypes = {                                  -- extra qualifiers -> filetype
+    jcl = "jcl", cntl = "jcl", myproc = "jcl",
+    cbl = "cobol", rexx = "rexx",
+  },
+})
+```
+
+Because the filetype is what your syntax file keys on, no per-file modelines are needed — and
+modelines would be uploaded back to MVS, which is exactly what you don't want.
 
 ### Changing your mind: `:MvsForget`
 

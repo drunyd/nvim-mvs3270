@@ -34,6 +34,7 @@ function M.setup(opts)
   M.reload_project()      -- project file overrides setup() for the keys it sets
   sync_cli()
   M.setup_autosave()
+  M.setup_filetypes()
   -- follow the buffer/cwd, so :MvsConfig is right in any project (and after :cd)
   local grp = vim.api.nvim_create_augroup("mvs3270_project", { clear = true })
   vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged", "BufWinEnter" }, {
@@ -91,6 +92,7 @@ local PROJECT_KEYS = {
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
   "cli_kind", "cli_path", "emulator", "http_check",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
+  "filetype_detect", "filetypes",
 }
 
 --- Where to start looking for `.mvs3270`: the directory of the current buffer if it
@@ -128,6 +130,7 @@ sync_cli = function()
   local root = root_dir()
   local resolved = config.resolve_cli(M.config, root)
   M.resolved = resolved
+  buf.set_extra(M.config.filetypes)
   cli.setup({
     cmd = resolved.cmd,
     label = resolved.label,
@@ -403,8 +406,29 @@ end
 -- The mirror root is relative to the project file (or the cwd), matching what the CLI
 -- does when it is run from the same directory.
 function M.mirror_dir()
-  local base = M.project.path and vim.fn.fnamemodify(M.project.path, ":p:h") or project_start()
+  -- the project file decides; without one, the working directory. Deliberately NOT the
+  -- current buffer's directory: a member lives one level down (mvs/<PDS>/<MEMBER>), so a
+  -- buffer-relative answer would move the mirror root with every edit.
+  local base = M.project.path and vim.fn.fnamemodify(M.project.path, ":p:h") or vim.fn.getcwd()
   return vim.fs.normalize(vim.fs.joinpath(base, M.config.mirror_root or "mvs"))
+end
+
+--- Is this path inside a mirror? The manifest is the marker: walk up from the file
+--- looking for `.mvs-mirror.json`. Returns the mirror root or nil.
+function M.mirror_root_of(path)
+  local abs = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  local dir = vim.fs.dirname(abs)
+  for _ = 1, 4 do
+    if vim.fn.filereadable(dir .. "/.mvs-mirror.json") == 1 then return dir end
+    local parent = vim.fs.dirname(dir)
+    if parent == dir then break end
+    dir = parent
+  end
+  -- no manifest anywhere above: fall back to the configured root (a mirror whose
+  -- manifest was deleted, or a `--to` directory opened from another project)
+  local root = M.mirror_dir()
+  if abs:sub(1, #root + 1) == root .. "/" then return root end
+  return nil
 end
 
 --- Which MVS name does a local path belong to? (nil when it is not in the mirror)
@@ -653,6 +677,31 @@ function M.put_file(path, opts)
   end)
 end
 
+--- Give mirrored files a filetype, so syntax plugins (JCL, COBOL, REXX ...) apply to
+--- them. The name carries the hint: <mirror>/HERC01.PRACTICE.JCL/FIRST -> jcl. When the
+--- dataset name says nothing, the first lines of the file decide ("//NAME JOB" -> jcl).
+M.setup_filetypes = function()
+  -- clear first: setup() can be called again (tests, :MvsReload), and a disabled
+  -- detection must not leave the previous hooks behind
+  local grp = vim.api.nvim_create_augroup("mvs3270_filetype", { clear = true })
+  if M.config.filetype_detect == false then return end
+  local function apply(buf)
+    buf = buf == 0 and vim.api.nvim_get_current_buf() or buf
+    local name = vim.api.nvim_buf_get_name(buf)
+    if name == "" or vim.fn.filereadable(name) ~= 1 then return end
+    if not M.mirror_root_of(name) then return end
+    local current = vim.bo[buf].filetype
+    -- never fight a real extension Neovim already recognised (*.cbl, *.jcl on disk)
+    if current ~= "" and current ~= "text" then return end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, 30, false)
+    local ft = require("mvs3270.buf").filetype_for_path(name, lines, M.config.filetypes)
+    if ft and ft ~= current then vim.bo[buf].filetype = ft end
+  end
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "BufWritePost" }, {
+    group = grp, callback = function(args) apply(args.buf) end,
+  })
+end
+
 --- Install the "saving a mirrored file pushes it back" hook.
 function M.setup_autosave()
   if not M.config.mirror_autosave then return end
@@ -661,9 +710,8 @@ function M.setup_autosave()
     group = grp,
     callback = function(args)
       local name = vim.api.nvim_buf_get_name(args.buf)
-      local root = M.mirror_dir()
       if name == "" or vim.fn.filereadable(name) ~= 1 then return end
-      if vim.fs.normalize(name):sub(1, #root) ~= root then return end
+      if not M.mirror_root_of(name) then return end
       M.put_file(name)
     end,
   })
