@@ -75,7 +75,7 @@ return {
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget",
       "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
@@ -92,6 +92,7 @@ return {
       { "<leader>ms", "<cmd>MvsStatus<cr>",  desc = "Local changes vs manifest" },
       { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
+      { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
       -- the rest
       { "<leader>mt", "<cmd>MvsTso<cr>",     desc = "Run TSO command" },
       { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
@@ -311,8 +312,8 @@ mvs forget HERC01.TEST.CNTL --no-ignore    # forget, but allow a later export to
 mvs forget HERC01.TEST.CNTL --dry-run
 ```
 
-To bring a forgotten item back, delete its `{"ignored": …}` line from `mvs/.mvs-mirror.json`
-(or run `export --force` after doing so).
+To bring a forgotten item back, remove its `{"ignored": …}` line from `mvs/.mvs-mirror.json`
+and export again (`--force` alone is not enough: the ignore list wins over the mask).
 
 ### From the shell
 
@@ -370,6 +371,7 @@ vim.keymap.set("n", "<leader>mg", "<cmd>MvsExport<cr>", { desc = "MVS: bulk get"
 vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local status" })
 vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
+vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
 
 vim.keymap.set("n", "<leader>mm", "<cmd>MvsMessages<cr>", { desc = "MVS: last messages" })
 vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connection check" })
