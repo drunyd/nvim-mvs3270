@@ -26,26 +26,31 @@ Offline tests: `test/mirror.sh` (fake host, 37 assertions) and `test/run-offline
 One file at the mirror root, e.g. `mvs/.mvs-mirror.json` — the source of truth for the mapping and
 the download-time hashes. **Gitignored** (hashes churn); regenerable with `mvs export`.
 
-```jsonc
+```json
 {
   "version": 1,
+  "root": "mvs",
+  "generated": "2026-12-02T15:00:00Z",
   "datasets": [
-    {
-      "name": "HERC01.PRACTICE.JCL",
-      "kind": "PO",
-      "attrs": { "recfm": "FB", "lrecl": 80, "blksize": 3120, "volser": "PUB003" },
-      "members": { "HELLO": { "sha256": "…", "synced_at": "…" } }
-    },
-    {
-      "name": "HERC01.PRACTICE.LOG",
-      "kind": "PS",
-      "attrs": { "recfm": "FB", "lrecl": 80, "blksize": 3120, "volser": "PUB003" },
-      "sha256": "…",
-      "synced_at": "…"
-    }
+    {"name": "HERC01.PRACTICE.JCL", "kind": "PO", "recfm": "FB", "lrecl": "80", "blksize": "800", "volser": "TSO002"},
+    {"name": "HERC01.PRACTICE.LOG", "kind": "PS", "recfm": "FB", "lrecl": "80", "blksize": "800", "volser": "TSO002"}
+  ],
+  "files": [
+    {"id": "HERC01.PRACTICE.JCL/FIRST", "ds": "HERC01.PRACTICE.JCL", "member": "FIRST",
+     "kind": "MEM", "sha256": "…", "bytes": 291, "synced_at": "…"},
+    {"id": "HERC01.PRACTICE.LOG", "ds": "HERC01.PRACTICE.LOG", "member": "",
+     "kind": "PS", "sha256": "…", "bytes": 84, "synced_at": "…"}
+  ],
+  "skipped": [
+    {"skipped": "HERC01.TEST.LOADLIB", "reason": "recfm=U (not text)"}
   ]
 }
 ```
+
+One record per line so the bash side can parse it with fixed patterns (no `jq` on the CLI's
+path). `files` and `skipped` deliberately use different keys (`id` vs `skipped`): a record type
+is identified by its first key, so a skipped dataset can never be mistaken for a file that is
+missing locally.
 
 `sha256` = the existing convention (sha256sum of the LF-normalised file), so it matches
 `bin/mvs hash` and the plugin's `vim.fn.sha256`.

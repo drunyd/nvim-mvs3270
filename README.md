@@ -163,6 +163,13 @@ attach_port = 4000
 
 Attach mode is also simply fast: `list` ≈ 0.8 s, `read` ≈ 0.6 s, because there is no logon at all.
 
+## TK5 / ISPF
+
+Tested against TK5 (Hercules 4.9.1) as well as TK4-. TK5 logs you into ISPF instead of a
+TSO prompt, so logon and logoff walk out of ISPF first; a userid stranded by a closed
+connection is cleared with `mvs recover` (stops and restarts TCAS on the console).
+Details: `docs/TK5.md`. Typical ports: `port = 3271`, `http = 8039`.
+
 ## Project mirror (bulk get / bulk put)
 
 Instead of opening one member at a time you can mirror a whole set of datasets into the

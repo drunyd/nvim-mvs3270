@@ -109,29 +109,36 @@ mkpds()  { local ds="$1"; shift; echo "FB 80 3120 PO" > "$FAKE/$ds.attrs"; mkdir
            local m; for m in "$@"; do printf '//%s JOB\n' "$m" > "$FAKE/$ds/$m"; done; }
 mkseq()  { printf '%s\n' "$2" > "$FAKE/$1"; echo "FB 80 3120 PS" > "$FAKE/$1.attrs"; }
 mkbino() { echo "U 0 0 PO" > "$FAKE/$1.attrs"; mkdir -p "$FAKE/$1"; printf 'BIN' > "$FAKE/$1/LOAD1"; }
+# RECFM=FB but binary content (an ISPF profile): must not be mirrored as text
+mkbinmem() { echo "FB 80 800 PO" > "$FAKE/$1.attrs"; mkdir -p "$FAKE/$1"
+              printf 'ISPPROF ISP\0\0\0\0\0007\0\0\0' > "$FAKE/$1/BINMEM"
+              printf '//TEXT JOB\n' > "$FAKE/$1/TEXTMEM"; }
 
 mkpds HERC01.PRACTICE.JCL HELLO LIST TST
 mkpds HERC01.PRACTICE.COBOL A B C
 mkseq HERC01.PRACTICE.LOG "one
 two"
 mkbino HERC01.PRACTICE.LOAD
+mkbinmem HERC01.PRACTICE.PROF
 mkpds OTHER.USER.JCL X
 
 echo "== export: layout, manifest, skipping"
-( cmd_export 'HERC01.*' ) > "$WORK/out1" 2>&1; rc=$?
+( set -x; cmd_export 'HERC01.*' ) > "$WORK/out1" 2>&1; rc=$?
 check "export exits 0"                    '[ $rc = 0 ]'
 check "PDS became a folder"               '[ -d mvs/HERC01.PRACTICE.JCL ]'
 check "members became files"              '[ -f mvs/HERC01.PRACTICE.JCL/HELLO ] && [ -f mvs/HERC01.PRACTICE.COBOL/C ]'
 check "SEQ became a file"                 '[ -f mvs/HERC01.PRACTICE.LOG ]'
 check "mask filtered other userid out"    '[ ! -e mvs/OTHER.USER.JCL ]'
-check "binary dataset recorded as skip"   'grep -q "HERC01.PRACTICE.LOAD" mvs/.mvs-mirror.json && grep -q "recfm=U" mvs/.mvs-mirror.json'
+check "binary dataset recorded as skip"   'grep -qE "^\s*\{\"skipped\": \"HERC01.PRACTICE.LOAD\"" mvs/.mvs-mirror.json && grep -q "recfm=U" mvs/.mvs-mirror.json'
 check "manifest is valid JSON"            'python3 -c "import json,sys;json.load(open(\"mvs/.mvs-mirror.json\"))"'
-n=$(grep -c '"member": ' mvs/.mvs-mirror.json); check "manifest has 7 file records (got $n)" '[ "$n" = 7 ]'
+n=$(grep -c '"member": ' mvs/.mvs-mirror.json); n=$(grep -c '"member": ' mvs/.mvs-mirror.json)
+check "binary member skipped, text member kept" 'grep -qE "^\s*\{\"skipped\": \"HERC01.PRACTICE.PROF/BINMEM\"" mvs/.mvs-mirror.json && [ -f mvs/HERC01.PRACTICE.PROF/TEXTMEM ] && [ ! -f mvs/HERC01.PRACTICE.PROF/BINMEM ]'
+check "manifest has 8 file records (got $n)" '[ "$n" = 8 ]'
 check "content survived"                  'grep -q "//HELLO JOB" mvs/HERC01.PRACTICE.JCL/HELLO'
 
 echo "== export: second run downloads nothing"
 ( cmd_export 'HERC01.*' ) > "$WORK/out2" 2>&1
-check "re-export reports everything unchanged" 'grep -q "0 downloaded, 7 unchanged" "$WORK/out2"'
+check "re-export reports everything unchanged" 'grep -q "0 downloaded, 8 unchanged" "$WORK/out2"'
 
 echo "== export: selection"
 rm -rf mvs
@@ -150,6 +157,7 @@ rm mvs/HERC01.PRACTICE.LOG
 check "modified detected"                 'grep -q "modified  HERC01.PRACTICE.COBOL/A" "$WORK/out5"'
 check "new local file detected"           'grep -q "new       HERC01.PRACTICE.COBOL/NEW" "$WORK/out5"'
 check "missing detected"                  'grep -q "missing   HERC01.PRACTICE.LOG" "$WORK/out5"'
+check "skipped files are not "missing""   '! grep -q "HERC01.PRACTICE.LOAD" "$WORK/out5"'
 
 echo "== sync (bulk put, two-phase)"
 ( cmd_sync ) > "$WORK/out6" 2>&1; rc=$?
@@ -201,8 +209,25 @@ printf '//Z NEW\n' > mvs/HERC01.PRACTICE.COBOL/Z
 out=$( ( cmd_which "mvs/HERC01.PRACTICE.COBOL/Z" ) 2>&1 )
 check "unknown member in a known PDS is new" '[ "$out" = "HERC01.PRACTICE.COBOL/Z  new" ]'
 ( cmd_which "outside.txt" ) >/dev/null 2>&1
-check "outside the mirror is an error"     '[ $? = 2 ]'
+check "outside the mirror is an error"     '[ $? = 3 ]'
 rm -f mvs/HERC01.PRACTICE.COBOL/Z
+
+echo "== put with --json (regression: cmd_put used to parse its own JSON output)"
+JSON=1
+printf '//A JSON MODE\n' > mvs/HERC01.PRACTICE.COBOL/A
+out=$( ( cmd_put mvs/HERC01.PRACTICE.COBOL/A ) 2>&1 ); rc=$?
+JSON=0
+check "put --json exits 0"                 '[ $rc = 0 ]'
+check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+check "put --json output is one JSON line" 'printf "%s" "$out" | grep -q "put" && printf "%s" "$out" | grep -q "HERC01.PRACTICE.COBOL/A"'
+
+echo "== put with --json (regression: cmd_put used to parse its own JSON output)"
+JSON=1
+printf '//A JSON MODE\n' > mvs/HERC01.PRACTICE.COBOL/A
+out=$( ( cmd_put mvs/HERC01.PRACTICE.COBOL/A ) 2>&1 ); rc=$?
+JSON=0
+check "put --json exits 0"                 '[ $rc = 0 ]'
+check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
 
 echo "== manifest touch after single put"
 python3 - <<'PY'

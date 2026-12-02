@@ -270,6 +270,67 @@ _login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
   return "$1"
 }
 
+# TK5 (and any ISPF-on-logon setup) drops you into the ISPF primary option menu
+# instead of a TSO command prompt. PF(3) leaves ISPF and lands on READY; LOGOFF only
+# works from a command prompt, so both logon and logoff have to know about this.
+_ispf_shown() { scrn 2>/dev/null | grep -qiE 'ISPF primary option menu|ISPF PARMS|PANEL +: ISP'; }
+
+_leave_ispf() { # _leave_ispf [max] - PF(3) out of ISPF, return 0 when READY
+  local i=0 max="${1:-3}" rc=1
+  while [ "$i" -lt "$max" ]; do
+    i=$((i + 1))
+    _ispf_shown || { scrn | grep -qi READY && return 0; return 1; }
+    _log "leaving ISPF (PF3)"
+    act 'PF(3)'
+    _wait_pat "READY|Option|ISPF|LOGON" 6000 || true
+    scrn | grep -qi READY && return 0
+    rc=0
+  done
+  scrn | grep -qi READY && return 0
+  return "$rc"
+}
+
+# Walk from whatever panel we are on to a TSO READY prompt: paging markers ("***"),
+# broadcasts and the TK4 menu need Enter, ISPF needs PF(3), and two identical screens
+# in a row mean we are stuck.
+_reach_ready() {
+  local i=0 cur prev="" same=0 rc
+  while [ "$i" -lt 14 ]; do
+    i=$((i + 1))
+    cur=$(scrn)
+    printf '%s' "$cur" | grep -qi "READY" && return 0
+    _login_fatal; rc=$?
+    [ "$rc" != 0 ] && return "$rc"
+    if _ispf_shown; then
+      _leave_ispf 3 && return 0
+      continue
+    fi
+    if printf '%s' "$cur" | grep -q "TSO Applications"; then
+      act 'PF(3)'; _wait_pat "READY" 6000 || true
+      continue
+    fi
+    if printf '%s' "$cur" | grep -qE '^ *\*\*\* *$'; then    # more welcome/broadcast text
+      act Enter
+      _wait_pat "READY|\*\*\*|ISPF|LOGON|PASSWORD" 6000 || true
+      continue
+    fi
+    if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then
+      same=$((same + 1))
+    else
+      same=0
+    fi
+    if [ "$same" -ge 2 ]; then
+      MVS_LAST_ERROR="unexpected screen while reaching READY (no progress after 3 Enters)"
+      return 4
+    fi
+    prev="$cur"
+    act Enter
+    _wait_change 3000 || sleep 0.3
+  done
+  MVS_LAST_ERROR="did not reach TSO READY"
+  return 4
+}
+
 mvs_login() {
   [ "$_mvs_started" = 1 ] && return 0
   session_start || return 4
@@ -307,27 +368,11 @@ mvs_login() {
   if [ "$rc" != 0 ]; then _login_bail "$rc"; return $?; fi
   fi
 
-  # Welcome banner / fortune cookie / broadcast panels: Enter through them, but never
-  # blindly - abort on a fatal panel or when two Enters produce no change at all.
-  local i=0 prev="" same=0 cur
-  while [ "$i" -lt 8 ]; do
-    scrn | grep -q "TSO Applications" && break
-    _login_fatal; rc=$?
-  if [ "$rc" != 0 ]; then _login_bail "$rc"; return $?; fi
-    cur=$(scrn)
-    if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then same=$((same + 1)); else same=0; fi
-    if [ "$same" -ge 2 ]; then
-      MVS_LAST_ERROR="unexpected screen during logon (no progress after 3 Enters)"
-      _login_bail 4; return $?
-    fi
-    prev="$cur"
-    act Enter
-    sleep 0.4
-    i=$((i + 1))
-  done
-  if ! scrn | grep -q "TSO Applications"; then
-    MVS_LAST_ERROR="did not reach the TSO Applications menu"
-    _login_bail 4; return $?
+  # Welcome banner / fortune cookie / broadcast / TK4 menu / ISPF: reach READY.
+  local rc2
+  _reach_ready; rc2=$?
+  if [ "$rc2" != 0 ]; then
+    _login_bail "$rc2"; return $?
   fi
 
   _mvs_login_ts=$(date +%H.%M.%S)
@@ -383,7 +428,15 @@ mvs_logoff() {
   local ok=0
 
   act Attn                     # abort a pending IND$FILE, if any
+  # LOGOFF is a TSO command: from ISPF it just lands in the Option field as an invalid
+  # option, and a closed connection then strands the userid (IKT108I, "IN USE" forever
+  # until TSO is restarted). Walk back to a command prompt first.
+  if ! scrn | grep -qi READY; then
+    _leave_ispf 3 || true
+  fi
   act Clear; sleep 0.1
+  act Enter; sleep 0.2
+  [ "$(scrn | grep -c READY)" = 0 ] && _leave_ispf 2 || true
   act "String(\"LOGOFF\")"
   act Enter
 
@@ -494,6 +547,71 @@ mvs_console() { # MVS console command; "/" prefix = guest OS, no prefix = Hercul
     | tr -d '\000' | sed -e 's/<[^>]*>//g' \
     | grep -aE '(HH[CF]|IEE|IEA|IEF|IEC|IST|IKJ|IKT|IRA|IAT|\$HASP)' \
     | grep -av '^HHC00008I'
+}
+
+# ---------------------------------------------------------------- stuck-userid recovery
+# A TSO session whose terminal disappears (closed window, killed emulator, a plugin run
+# that died mid-panel) stays "WAITING FOR RECONNECT" and the userid answers "IN USE"
+# from then on. TSO cannot be cancelled from JES2 in that state ($C says NON-CANCELABLE);
+# the fix is to stop the TCAS address space and start it again:
+#
+#   P TSO      -> IKT010D  n USERS ACTIVE, REPLY 'SIC' OR 'FSTOP'
+#   R nn,SIC   -> sessions are ended (may ask again: IKT012D 'U' OR 'DUMP')
+#   S TSO      -> TCAS ACCEPTING LOGONS
+#
+# All of it goes through the Hercules HTTP console, so it needs no 3270 session -
+# which matters, because we cannot log on to do it.
+_con() { # _con <console command>; prints the console reply
+  _http_available || { echo "the Hercules console ($MVS_HOST:$MVS_HTTP) is not reachable" >&2; return 2; }
+  curl -s --max-time 15 -X POST --data-urlencode "command=$1" \
+       "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog" 2>/dev/null \
+    | tr -d '\000' | sed -e 's/<[^>]*>//g'
+}
+
+_reply_id() { # _reply_id <console text> -> the "nn" of the last outstanding WTOR
+  printf '%s\n' "$1" | grep -oE '\*[0-9]{2} IKT[0-9]{3}D' | tail -1 | tr -d '* ' | cut -c1-2
+}
+
+mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
+  local out id
+  _con '/P TSO' >/dev/null || return $?
+  sleep 1
+  out=$(_con '/D R')          # outstanding replies
+  id=$(_reply_id "$out")
+  if [ -z "$id" ]; then
+    # no WTOR: TSO may have stopped immediately (zero users); just make sure it is up
+    echo "no outstanding TSO reply - starting TSO" >&2
+  else
+    _vlog "reply $id: SIC"
+    out=$(_con "/R $id,SIC")
+    sleep 2
+    local id2; id2=$(_reply_id "$out")
+    if [ -n "$id2" ]; then
+      _vlog "reply $id2: U"
+      _con "/R $id2,U" >/dev/null
+      sleep 2
+    fi
+  fi
+  # wait until the old TCAS is gone
+  local i=0
+  while [ "$i" -lt 15 ]; do
+    i=$((i + 1))
+    out=$(_con '/D A,TSO')
+    printf '%s' "$out" | grep -qE 'TSO.*(ACTIVE|STARTED)' || break
+    sleep 1
+  done
+  _con '/S TSO' >/dev/null
+  sleep 3
+  out=$(_con '/D A,TSO')
+  id=$(_reply_id "$out")
+  [ -n "$id" ] && { _con "/R $id,SIC" >/dev/null; sleep 2; }
+  out=$(_con '/D A,TSO')
+  if printf '%s' "$out" | grep -qE 'IKT005I|IKT007I|TSO.*(ACTIVE|STARTED)'; then
+    echo "TSO restarted - logon should work now"
+    return 0
+  fi
+  echo "TSO did not come back - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2
+  return 1
 }
 
 # ---------------------------------------------------------------- card reader

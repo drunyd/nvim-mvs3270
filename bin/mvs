@@ -44,7 +44,9 @@ commands:
   delete <ds(member)>     delete a member
   tso "<command>"         run a TSO command, print its (paged) output
   submit <file.jcl>       submit a JCL deck through the 3505 card reader
-  console "<command>"     MVS console command via the 8038 HTTP console
+  console "<command>"     MVS console command via the Hercules HTTP console
+  recover                 stop and restart TSO/TCAS on the console: clears a userid that
+                          is stuck "IN USE" (WAITING FOR RECONNECT). Ends all TSO sessions.
 
 options:
   --json            JSON output (also MVS_JSON=1)
@@ -378,6 +380,7 @@ case "$CMD" in
   tso)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_tso "${ARGS[0]}" ;;
   submit)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_submit "${ARGS[0]}" ;;
   console)  [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_console "${ARGS[0]}" ;;
+  recover)  need_pass; mvs_recover || exit $? ;;
   "")       usage; exit 2 ;;
   *)        echo "unknown command: $CMD" >&2; usage; exit 2 ;;
 esac

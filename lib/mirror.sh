@@ -94,8 +94,8 @@ mirror_skipped() {
   mirror_manifest_exists || return 0
   local line id reason
   while IFS= read -r line; do
-    case "$line" in '    {"id": '*) ;; *) continue ;; esac
-    id=$(_mf_key "$line" id); reason=$(_mf_key "$line" reason)
+    case "$line" in '    {"skipped": '*) ;; *) continue ;; esac
+    id=$(_mf_key "$line" skipped); reason=$(_mf_key "$line" reason)
     [ -n "$reason" ] || continue
     printf '%s\t%s\n' "$id" "$reason"
   done < "$MVS_MANIFEST"
@@ -150,7 +150,7 @@ mirror_manifest_write() { # from MIRROR_TMP/{datasets,files,skipped}.tsv
       [ -n "$id" ] || continue
       [ $first -eq 1 ] || printf ',\n'
       first=0
-      printf '    {"id": "%s", "reason": "%s"}' "$(jesc "$id")" "$(jesc "$reason")"
+      printf '    {"skipped": "%s", "reason": "%s"}' "$(jesc "$id")" "$(jesc "$reason")"
     done < "$MIRROR_TMP/skipped.tsv"
     printf '\n  ]\n}\n'
   } > "$tmp" && mv "$tmp" "$MVS_MANIFEST"
@@ -233,6 +233,27 @@ _mirror_is_binary() { # recfm-based: U (and VB) cannot be round-tripped as text 
   return 1
 }
 
+# RECFM lies often enough to matter: ISPF profile members (ISPPROF, @RPF*) are RECFM=FB
+# but hold NULs and high-bit bytes, and an ASCII transfer silently mangles them - they
+# then fail the two-phase verify and look like a plugin bug. Decide on the content.
+_mirror_looks_binary() { # <file>; true when it is not plain text
+  local f="$1" size stripped counts bad total
+  [ -s "$f" ] || return 1
+  size=$(wc -c < "$f")
+  stripped=$(LC_ALL=C tr -d '\000' < "$f" | wc -c)
+  [ "$size" -ne "$stripped" ] && return 0            # NUL bytes: certainly binary
+  counts=$(LC_ALL=C awk '
+    { n += length($0) + 1
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (c != "\t" && (c < " " || c > "~")) bad++
+      } }
+    END { printf "%d %d", bad + 0, n + 0 }' "$f" 2>/dev/null)
+  bad=${counts%% *}; total=${counts##* }
+  [ "${total:-0}" -gt 0 ] || return 1
+  [ $(( bad * 100 / total )) -gt 2 ]                  # >2% odd bytes = not text
+}
+
 # ------------------------------------------------------------------ attribute parsing
 # One 'LISTDS <ds> MEMBERS' gives DCB + volumes + members, so a mirror costs one TSO
 # command per dataset plus one transfer per file.
@@ -255,12 +276,23 @@ PUT_MODE=""
 PUT_SHA=""
 mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
   local spec="$1" file="$2" expect="$3" force="$4" two_phase="$5"
+  if _mirror_looks_binary "$file"; then
+    mvs_diag "refusing to upload $spec: $file is not a text file"
+    echo "refusing to upload $spec: the local file is not text (binary members are not supported)" >&2
+    return 5
+  fi
   local lsha; lsha=$(sha256sum "$file" | awk '{print $1}')
   local tmp; tmp=$(mktemp)
   local has_remote=0
 
   # ---- conflict guard: the host copy must still be what we downloaded -----------
   if xfer_get "$(norm_ds "$spec")" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    if _mirror_looks_binary "$tmp"; then
+      rm -f "$tmp"
+      mvs_diag "refusing to overwrite $spec: the host copy is not text"
+      echo "refusing to overwrite $spec: the host copy is not a text member" >&2
+      return 5
+    fi
     has_remote=1
     local rsha; rsha=$(sha256sum "$tmp" | awk '{print $1}')
     _log_add "remote hash $spec: $rsha"
@@ -360,47 +392,61 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
 }
 
 # ------------------------------------------------------------------ which
-# Map a local file to an MVS name. Used by the plugin's "save = upload" hook: the
-# plugin asks which id a path belongs to instead of re-implementing the layout rules.
-cmd_which() {
-  local path="$1"
-  mirror_init || exit 2
-  mirror_need_manifest
-  local abs dir
-  dir=$(cd "$(dirname "$path")" 2>/dev/null && pwd) || { echo "which: no such file $path" >&2; exit 2; }
+# Map a local file to an MVS name. Used by the plugin's "save = upload" hook so it does
+# not re-implement the layout rules. Kept as variables + a thin printer: cmd_put used to
+# parse cmd_which's own output, and under --json the "id" it got back was a JSON blob,
+# which surfaced as 'Transfer ... Syntax error: ")" or "," expected at column 41'.
+WHICH_ID=""; WHICH_DS=""; WHICH_MEMBER=""; WHICH_KIND=""; WHICH_TRACKED=true; WHICH_ERR=""
+
+which_resolve() { # which_resolve <path>; sets WHICH_* (returns 2 or 3 on failure)
+  local path="$1" abs dir rel rec
+  which_clear
+  dir=$(cd "$(dirname "$path")" 2>/dev/null && pwd) || { WHICH_ERR="no such file: $path"; return 2; }
   abs="$dir/$(basename "$path")"
   case "$abs" in
     "$MVS_MIRROR"/*) ;;
-    *) echo "which: $path is outside the mirror ($MVS_MIRROR)" >&2; exit 2 ;;
+    *) WHICH_ERR="$path is outside the mirror ($MVS_MIRROR)"; return 2 ;;
   esac
-  local rel="${abs#"$MVS_MIRROR"/}" id kind ds member tracked=true
-  if mirror_lookup "$rel" >/dev/null && [ -n "$(mirror_lookup "$rel")" ]; then
-    id="$rel"
-    kind=$(mirror_lookup "$rel" | cut -f4)
-    ds=$(mirror_lookup "$rel" | cut -f2)
-    member=$(mirror_lookup "$rel" | cut -f3)
-    [ "$member" = "-" ] && member=""
-  else
-    tracked=false
-    case "$rel" in
-      */*) ds="${rel%/*}"; member="${rel##*/}"; kind=MEM ;;
-      *) echo "which: $path is not part of the mirror manifest" >&2; exit 3 ;;
-    esac
-    if ! mirror_datasets | awk -F'\t' -v d="$ds" '$1==d && $2=="PO"{f=1} END{exit(f?0:1)}'; then
-      echo "which: dataset $ds is not in the mirror manifest" >&2
-      exit 3
-    fi
-    id="$ds/$member"
+  rel="${abs#"$MVS_MIRROR"/}"
+  rec=$(mirror_lookup "$rel")
+  if [ -n "$rec" ]; then
+    WHICH_ID=$(printf '%s' "$rec" | cut -f1)
+    WHICH_DS=$(printf '%s' "$rec" | cut -f2)
+    WHICH_MEMBER=$(printf '%s' "$rec" | cut -f3)
+    WHICH_KIND=$(printf '%s' "$rec" | cut -f4)
+    [ "$WHICH_MEMBER" = "-" ] && WHICH_MEMBER=""
+    case "$WHICH_KIND" in PS|MEM) ;; *) WHICH_KIND=MEM ;; esac
+    WHICH_TRACKED=true
+    return 0
   fi
+  case "$rel" in
+    */*) WHICH_DS="${rel%/*}"; WHICH_MEMBER="${rel##*/}"; WHICH_KIND=MEM ;;
+    *) WHICH_ERR="$path is not part of the mirror manifest"; return 3 ;;
+  esac
+  if ! mirror_datasets | awk -F'\t' -v d="$WHICH_DS" '$1==d && $2=="PO"{f=1} END{exit(f?0:1)}'; then
+    WHICH_ERR="dataset $WHICH_DS is not in the mirror manifest"
+    return 3
+  fi
+  WHICH_ID="$WHICH_DS/$WHICH_MEMBER"
+  WHICH_TRACKED=false
+  return 0
+}
+
+which_clear() { WHICH_ID=""; WHICH_DS=""; WHICH_MEMBER=""; WHICH_KIND=""; WHICH_TRACKED=true; WHICH_ERR=""; }
+
+cmd_which() {
+  mirror_init || exit 2
+  mirror_need_manifest
+  which_resolve "$1" || { echo "which: ${WHICH_ERR:-cannot resolve $1}" >&2; exit 3; }
   if [ "$JSON" = 1 ]; then
     printf '{"id":"%s","ds":"%s","member":"%s","kind":"%s","tracked":%s}\n' \
-      "$(jesc "$id")" "$(jesc "$ds")" "$(jesc "$member")" "$kind" "$tracked"
+      "$(jesc "$WHICH_ID")" "$(jesc "$WHICH_DS")" "$(jesc "$WHICH_MEMBER")" \
+      "$WHICH_KIND" "$WHICH_TRACKED"
   else
-    printf '%s  %s\n' "$id" "$([ "$tracked" = true ] && echo tracked || echo new)"
+    printf '%s  %s\n' "$WHICH_ID" "$([ "$WHICH_TRACKED" = true ] && echo tracked || echo new)"
   fi
 }
 
-# ------------------------------------------------------------------ export (bulk get)
 cmd_export() {
   local mask="" include="" exclude="" force=0 root="" listing=""
   while [ $# -gt 0 ]; do
@@ -444,6 +490,7 @@ cmd_export() {
     # detail in the SAME session: kind/recfm/members are what a picker needs, and one
     # TSO command per dataset is cheap compared with a second logon
     local n recfm lrecl blk dsorg vol kind members first=1
+    [ "$JSON" = 1 ] && printf '{"mask":"%s","datasets":[' "$(jesc "$mask")"
     while IFS= read -r n; do
       [ -n "$n" ] || continue
       _selected "$n" "" || continue
@@ -474,7 +521,7 @@ cmd_export() {
         fi
       fi
     done <<<"$names"
-    [ "$JSON" = 1 ] && printf '\n'
+    [ "$JSON" = 1 ] && printf ']}\n'
     _sel_free; _mf_cleanup_tmp
     exit 0
   fi
@@ -525,6 +572,12 @@ cmd_export() {
           failed=$((failed+1)); rc=7; _log "failed $id"
           continue
         fi
+        if _mirror_looks_binary "$tmp"; then
+          rm -f "$tmp"
+          printf '%s\t%s\n' "$id" "binary content (not a text member)" >> "$MIRROR_TMP/skipped.tsv"
+          skipped=$((skipped+1)); _log "skip $id: binary content"
+          continue
+        fi
         sha=$(sha256sum "$tmp" | awk '{print $1}')
         if [ -f "$local" ] && [ "$(sha256sum "$local" | awk '{print $1}')" = "$sha" ] && [ "$force" = 0 ]; then
           rm -f "$tmp"; same=$((same+1)); _log "same $id"
@@ -546,6 +599,12 @@ cmd_export() {
         rm -f "$tmp"
         printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
         failed=$((failed+1)); rc=7; _log "failed $id"
+        continue
+      fi
+      if _mirror_looks_binary "$tmp"; then
+        rm -f "$tmp"
+        printf '%s\t%s\n' "$id" "binary content (not a text dataset)" >> "$MIRROR_TMP/skipped.tsv"
+        skipped=$((skipped+1)); _log "skip $id: binary content"
         continue
       fi
       sha=$(sha256sum "$tmp" | awk '{print $1}')
@@ -598,10 +657,8 @@ cmd_put() {
   mirror_init || exit 2
   mirror_need_manifest
 
-  local rec id kind ds member sha
-  rec=$(cmd_which "$path" 2>/dev/null) || { echo "put: $path is not part of the mirror" >&2; exit 3; }
-  id=$(printf '%s' "$rec" | awk '{print $1}')
-  case "$id" in */*) kind=MEM; ds="${id%/*}"; member="${id##*/}" ;; *) kind=PS; ds="$id"; member="" ;; esac
+  which_resolve "$path" || { echo "put: ${WHICH_ERR:-$path is not part of the mirror}" >&2; exit 3; }
+  local id="$WHICH_ID" kind="$WHICH_KIND" ds="$WHICH_DS" member="$WHICH_MEMBER" sha
   sha=$(mirror_lookup "$id" | cut -f5)
   [ -n "$sha" ] && [ "$sha" = "-" ] && sha=""
 
