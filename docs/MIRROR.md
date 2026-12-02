@@ -43,6 +43,9 @@ the download-time hashes. **Gitignored** (hashes churn); regenerable with `mvs e
   ],
   "skipped": [
     {"skipped": "HERC01.TEST.LOADLIB", "reason": "recfm=U (not text)"}
+  ],
+  "ignored": [
+    {"ignored": "HERC01.TEST.CNTL", "reason": "forgotten"}
   ]
 }
 ```
@@ -64,9 +67,19 @@ missing locally.
 | `export [mask] [dest]` | **one logon**, then: `LISTC LEVEL(mask)` → per dataset `LISTDS` (kind + attrs, `MEMBERS` if PO) → create dirs → IND$FILE GET each member/SEQ → write manifest → report (got / skipped / failed) |
 | `status [dest]` | compare local sha vs manifest sha ("dirty"), and with `--remote` also vs host hash ("stale/conflict"). No uploads. |
 | `put <localpath>` | resolve the file via the manifest, two-phase upload + conflict guard, update the manifest sha |
+| `forget <id\|path>` | remove from the mirror + remember the decision (`--keep-local`, `--no-ignore`) |
 | `sync [dest]` | mass put-back of every dirty file; continue on error; report conflicts; `--force` to overwrite conflicts |
 
 Single-file `read`/`write`/`hash` stay as they are for ad-hoc work.
+
+### `forget <id|path>... [--keep-local] [--no-ignore] [--dry-run]`
+
+Take something back out of the mirror. Local files are deleted (a whole PDS directory for a
+dataset), the records are dropped, and the id is appended to the manifest's `ignored` list so a
+later `export` with the same mask does not fetch it again. The host is never touched.
+
+`--keep-local` leaves the files on disk (they are still ignored, so `sync` will not push a kept
+member back); `--no-ignore` forgets without remembering, so the next export re-creates it.
 
 ### Plugin
 

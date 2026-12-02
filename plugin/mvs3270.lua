@@ -108,3 +108,8 @@ vim.api.nvim_create_user_command("MvsPut", function(opts)
   ensure_setup().put_file(vim.fs.normalize(vim.fn.fnamemodify(path, ":p")), { force = opts.bang })
 end, { nargs = "?", bang = true, complete = "file",
        desc = "Push one mirrored file back to MVS (:MvsPut! ignores a conflict)" })
+
+vim.api.nvim_create_user_command("MvsForget", function(opts)
+  ensure_setup().forget_flow(opts.args)
+end, { nargs = "?", complete = "file",
+       desc = "Drop a file/dataset from the mirror (local only, not deleted on MVS)" })

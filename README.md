@@ -289,6 +289,31 @@ Binary members never travel: `RECFM=U`/`VB` datasets, and *any* member whose con
 high share of non-printable bytes (ISPF profiles are `RECFM=FB` and binary), are recorded as
 `skipped` in the manifest and cannot be uploaded by accident.
 
+### Changing your mind: `:MvsForget`
+
+`export` is not a commitment. To take something back out of the project:
+
+```
+:MvsForget                       " pick from the files currently mirrored
+:MvsForget HERC01.TEST.CNTL      " a whole dataset
+:MvsForget mvs/HERC01.PRACTICE.JCL/FIRST   " one member (or :MvsForget in that buffer)
+```
+
+It deletes the local copy, drops the record from the manifest and adds the id to the
+manifest's `ignored` list — so a later `:MvsExport` with the same mask does **not** download it
+again. Nothing is deleted on the MVS side; the dataset is still there for `:MvsList` and
+`:MvsEdit`.
+
+```sh
+mvs forget HERC01.TEST.CNTL        # same thing from the shell
+mvs forget HERC01.TEST.CNTL --keep-local   # keep the files, just stop tracking them
+mvs forget HERC01.TEST.CNTL --no-ignore    # forget, but allow a later export to fetch it
+mvs forget HERC01.TEST.CNTL --dry-run
+```
+
+To bring a forgotten item back, delete its `{"ignored": …}` line from `mvs/.mvs-mirror.json`
+(or run `export --force` after doing so).
+
 ### From the shell
 
 ```sh
@@ -300,6 +325,7 @@ mvs sync --dry-run                        # what would be pushed
 mvs sync --select DS.A/M1                 # subset
 mvs put mvs/HERC01.PRACTICE.JCL/FIRST     # one file
 mvs which mvs/HERC01.PRACTICE.JCL/FIRST   # -> DS/member (or "new")
+mvs forget HERC01.TEST.CNTL               # remove locally, skip on later exports
 ```
 
 The CLI finds `.mvs3270` by walking up from the working directory, so inside a project folder none of
@@ -324,6 +350,7 @@ these need `--config`. Exit code `7` means "bulk operation finished with some fa
 | `:MvsStatus` | local mirror vs manifest (modified / new / missing / clean) |
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
+| `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsConfig` | effective configuration, mirror root and its source |
 | `:MvsReload` | re-read `.mvs3270` |
 | `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
@@ -430,6 +457,7 @@ bin/mvs tso "CMD" | submit deck.jcl | console "/d a,l" | log [lines]
 bin/mvs export [mask] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--list]
 bin/mvs status [--remote] | sync [--select …] [--exclude …] [--force] [--dry-run]
 bin/mvs put <path> [--force] | which <path>
+bin/mvs forget <id|path>... [--keep-local] [--no-ignore] [--dry-run]
 
 bin/mvs recover | --json on every command | --config FILE (else .mvs3270 is found upward)
 ```

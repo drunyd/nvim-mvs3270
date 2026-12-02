@@ -29,6 +29,9 @@ commands:
                             --to DIR           mirror root (default \`mvs\`)
                             --force            re-download even when unchanged
                             --list             just list what the mask matches
+  forget <id|path>... [--keep-local] [--no-ignore]
+                          drop something from the mirror (local files removed) and keep it
+                          out of future exports. Nothing is deleted on the host.
   which <path>            which MVS name does this mirror file belong to?
   put <path> [--force]    upload one mirror file back (module of "save = push")
   status                  local vs manifest: clean / modified / missing / new
@@ -379,6 +382,7 @@ case "$CMD" in
   hash)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_hash "${ARGS[0]}" ;;
   export)   cmd_export "${ARGS[@]}" ;;
   status)   cmd_status "${ARGS[@]}" ;;
+  forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[0]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;

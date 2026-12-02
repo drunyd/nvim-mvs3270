@@ -584,6 +584,60 @@ function M.sync_flow(opts, cb)
   end)
 end
 
+--- Drop something from the mirror (nothing is deleted on the host).
+--- opts: { keep_local = bool, ignore = bool (default true), items = {ids/paths} }
+M.forget = function(items, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "forget" }
+  vim.list_extend(args, items)
+  if opts.keep_local then table.insert(args, "--keep-local") end
+  if opts.ignore == false then table.insert(args, "--no-ignore") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end
+
+--- :MvsForget - remove the current file, or pick what to drop from the mirror.
+function M.forget_flow(target)
+  local function run(items, opts)
+    M.forget(items, opts, function(res, err, code)
+      if not res then
+        return notify(("forget failed: %s"):format(err or code), vim.log.levels.ERROR)
+      end
+      notify(("forgot %d item(s), removed %d local file(s)%s"):format(
+        res.forgotten or 0, res.removed or 0,
+        res.ignored and " - further exports will skip them" or ""))
+    end)
+  end
+
+  if target and target ~= "" then
+    return run({ target }, {})
+  end
+  local name = vim.api.nvim_buf_get_name(0)
+  if name ~= "" and vim.fn.filereadable(name) == 1 then
+    local root = M.mirror_dir()
+    if vim.fs.normalize(name):sub(1, #root) == root then
+      local choice = vim.fn.confirm(("Forget %s?\n(local file deleted, not touched on MVS)")
+        :format(vim.fn.fnamemodify(name, ":t")), "&Yes\n&No", 2)
+      if choice == 1 then return run({ name }, {}) end
+      return
+    end
+  end
+  -- no file in the buffer: pick from the manifest
+  M.status({}, function(res, err)
+    if not res then return notify(("status failed: %s"):format(err), vim.log.levels.ERROR) end
+    local ids = {}
+    for _, f in ipairs(res.files or {}) do table.insert(ids, f.id) end
+    if #ids == 0 then return notify("the mirror is empty") end
+    vim.ui.select(ids, { prompt = "Forget which file?" }, function(choice)
+      if not choice then return end
+      run({ choice }, {})
+    end)
+  end)
+end
+
 --- :MvsPut - push the current file (used by hand, and by the save hook).
 function M.put_file(path, opts)
   opts = opts or {}

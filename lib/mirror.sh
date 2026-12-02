@@ -20,6 +20,7 @@ _mf_mkdir_tmp() {
   : > "$MIRROR_TMP/datasets.tsv"
   : > "$MIRROR_TMP/files.tsv"
   : > "$MIRROR_TMP/skipped.tsv"
+  : > "$MIRROR_TMP/ignored.tsv"
 }
 
 _mf_cleanup_tmp() { [ -n "$MIRROR_TMP" ] && rm -rf "$MIRROR_TMP"; MIRROR_TMP=""; }
@@ -101,6 +102,27 @@ mirror_skipped() {
   done < "$MVS_MANIFEST"
 }
 
+# TSV: id <TAB> reason. "forgotten" datasets/members: not in the mirror, and never
+# downloaded again by `export` unless the entry is removed.
+mirror_ignored() {
+  mirror_manifest_exists || return 0
+  local line id reason
+  while IFS= read -r line; do
+    case "$line" in '    {"ignored": '*) ;; *) continue ;; esac
+    id=$(_mf_key "$line" ignored); reason=$(_mf_key "$line" reason)
+    [ -n "$id" ] || continue
+    printf '%s\t%s\n' "$id" "${reason:--}"
+  done < "$MVS_MANIFEST"
+}
+
+# _mirror_ignored <ds> [<member>]; true when the id (or its whole dataset) is ignored
+_mirror_ignored() {
+  mirror_ignored | awk -F'\t' -v d="$1" -v m="${2:-}" '
+    $1 == d { f = 1 }
+    m != "" && $1 == d "/" m { f = 1 }
+    END { exit(f ? 0 : 1) }'
+}
+
 mirror_lookup() { # mirror_lookup <id> -> TSV record or empty
   mirror_files | awk -F'\t' -v id="$1" '$1 == id'
 }
@@ -152,6 +174,14 @@ mirror_manifest_write() { # from MIRROR_TMP/{datasets,files,skipped}.tsv
       first=0
       printf '    {"skipped": "%s", "reason": "%s"}' "$(jesc "$id")" "$(jesc "$reason")"
     done < "$MIRROR_TMP/skipped.tsv"
+    printf '\n  ],\n  "ignored": [\n'
+    first=1
+    while IFS=$'\t' read -r id reason; do
+      [ -n "$id" ] || continue
+      [ $first -eq 1 ] || printf ',\n'
+      first=0
+      printf '    {"ignored": "%s", "reason": "%s"}' "$(jesc "$id")" "$(jesc "$reason")"
+    done < "$MIRROR_TMP/ignored.tsv"
     printf '\n  ]\n}\n'
   } > "$tmp" && mv "$tmp" "$MVS_MANIFEST"
   _log_add "manifest: $MVS_MANIFEST"
@@ -166,6 +196,7 @@ mirror_manifest_touch() { # <id> <ds> <member|""> <kind> <sha256> <bytes>
   _mf_mkdir_tmp
   mirror_datasets > "$MIRROR_TMP/datasets.tsv"
   mirror_skipped  > "$MIRROR_TMP/skipped.tsv"
+  mirror_ignored  > "$MIRROR_TMP/ignored.tsv"
   local r_id r_ds r_mem r_kind r_sha r_bytes r_ts
   {
     [ -z "$mem" ] && mem="-"
@@ -476,6 +507,9 @@ cmd_export() {
 
   mvs_login || exit $?
   _mf_mkdir_tmp
+  # an export rewrites the manifest: carry the "forgotten" list over, or the next
+  # export would silently bring back everything the user just removed
+  [ -s "$MVS_MANIFEST" ] && mirror_ignored > "$MIRROR_TMP/ignored.tsv"
   _sel_load "$include" "$exclude"
 
   mvs_tso "LISTC LEVEL('$base')" || exit $?
@@ -494,6 +528,7 @@ cmd_export() {
     while IFS= read -r n; do
       [ -n "$n" ] || continue
       _selected "$n" "" || continue
+      _mirror_ignored "$n" "" && { _log "skip $n (forgotten)"; continue; }
       mvs_tso "LISTDS '$n' MEMBERS" || continue
       read -r recfm lrecl blk dsorg vol <<<"$(_listds_attrs "$MVS_OUT")"
       case "$dsorg" in *PO*) kind=PO ;; *) kind=PS ;; esac
@@ -509,6 +544,7 @@ cmd_export() {
         while IFS= read -r m; do
           [ -n "$m" ] || continue
           _selected "$n" "$m" || continue
+          _mirror_ignored "$n" "$m" && continue
           [ $mf -eq 1 ] || printf ','; mf=0
           printf '"%s"' "$(jesc "$m")"
         done <<<"$members"
@@ -537,6 +573,11 @@ cmd_export() {
     [ "$kind" = PO ] && members=$(_listds_members "$MVS_OUT")
 
     # a dataset that is not selected and has no selected member is skipped entirely
+    if _mirror_ignored "$n" ""; then
+      _log "skip $n (forgotten: in the ignored list)"
+      continue
+    fi
+
     local any=0
     if _selected "$n" ""; then any=1; fi
     if [ "$any" = 0 ] && [ -n "$members" ]; then
@@ -563,6 +604,7 @@ cmd_export() {
       while IFS= read -r m; do
         [ -n "$m" ] || continue
         _selected "$n" "$m" || continue
+        if _mirror_ignored "$n" "$m"; then _log "skip $n/$m (forgotten)"; continue; fi
         id="$n/$m"
         local="$MVS_MIRROR/$id"
         tmp=$(mktemp)
@@ -679,6 +721,110 @@ cmd_put() {
   else
     echo "put $id ($(wc -c <"$path") bytes, $PUT_MODE)"
   fi
+}
+
+# ------------------------------------------------------------------ forget
+# Drop something from the mirror and, by default, remember that decision: the id goes into
+# the manifest's "ignored" list so a later `export` (same mask) does not bring it back.
+# Nothing is ever deleted on the host - this is a local decision only.
+cmd_forget() {
+  local keep=0 ignore=1 dry=0
+  local -a args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep-local) keep=1 ;;
+      --no-ignore) ignore=0 ;;
+      --dry-run|-n) dry=1 ;;
+      --to) MVS_MIRROR="$2"; shift ;;
+      -*) echo "forget: unknown option $1" >&2; exit 2 ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  [ ${#args[@]} -gt 0 ] || { echo "usage: forget <id|path>... [--keep-local] [--no-ignore]" >&2; exit 2; }
+  mirror_init || exit 2
+  mirror_need_manifest
+
+  # resolve every argument to a dataset or DS/MEMBER id (paths allowed)
+  local forget_list; forget_list=$(mktemp)
+  local a raw ds mem kind
+  for a in "${args[@]}"; do
+    raw=""
+    if [ -e "$a" ]; then
+      which_resolve "$a" && raw="$WHICH_ID" || raw=""
+    fi
+    if [ -z "$raw" ]; then
+      raw=$(printf '%s' "$a" | tr 'a-z' 'A-Z' | sed 's/^ *//;s/ *$//')
+      case "$raw" in
+        *\(*")") raw="$(printf '%s' "${raw%%(*}")/$(printf '%s' "${raw#*(}" | sed 's/)$//')" ;;
+        */*) ;;
+        *) ;;  # a plain dataset name
+      esac
+    fi
+    [ -n "$raw" ] || { echo "forget: cannot resolve $a" >&2; rm -f "$forget_list"; exit 3; }
+    printf '%s\n' "$raw" >> "$forget_list"
+  done
+
+  local reason="forgotten"; [ "$keep" = 1 ] && reason="forgotten (local copy kept)"
+  _mf_mkdir_tmp
+  mirror_skipped > "$MIRROR_TMP/skipped.tsv"
+  mirror_ignored > "$MIRROR_TMP/ignored.tsv"
+
+  # datasets: keep the ones not mentioned
+  mirror_datasets | while IFS=$'\t' read -r n k r l b v; do
+    if grep -qxF "$n" "$forget_list"; then continue; fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$k" "$r" "$l" "$b" "$v"
+  done > "$MIRROR_TMP/datasets.tsv"
+
+  # files: drop those whose dataset or exact id was forgotten
+  mirror_files | while IFS=$'\t' read -r id ds mem k sha bytes ts; do
+    if grep -qxF "$ds" "$forget_list" || grep -qxF "$id" "$forget_list"; then continue; fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ds" "$mem" "$k" "$sha" "${bytes:-0}" "$ts"
+  done > "$MIRROR_TMP/files.tsv"
+
+  if [ "$ignore" = 1 ]; then
+    local id
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      grep -qF "$(printf '%s\t' "$id")" "$MIRROR_TMP/ignored.tsv" 2>/dev/null \
+        || printf '%s\t%s\n' "$id" "$reason" >> "$MIRROR_TMP/ignored.tsv"
+    done < "$forget_list"
+  fi
+
+  # local files
+  local removed=0
+  if [ "$keep" = 0 ] && [ "$dry" = 0 ]; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      case "$id" in
+        */*) if [ -f "$MVS_MIRROR/$id" ]; then rm -f "$MVS_MIRROR/$id"; removed=$((removed+1)); fi ;;
+        *) if [ -d "$MVS_MIRROR/$id" ]; then rm -rf "${MVS_MIRROR:?}/$id"; removed=$((removed+1));
+           elif [ -f "$MVS_MIRROR/$id" ]; then rm -f "$MVS_MIRROR/$id"; removed=$((removed+1)); fi ;;
+      esac
+    done < "$forget_list"
+  fi
+
+  if [ "$dry" = 1 ]; then
+    while IFS= read -r id; do printf 'would forget %s\n' "$id"; done < "$forget_list"
+    rm -f "$forget_list"; _mf_cleanup_tmp
+    return 0
+  fi
+
+  mirror_manifest_write
+  _mf_cleanup_tmp
+  local n_counts; n_counts=$(grep -c . "$forget_list")
+  rm -f "$forget_list"
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"forgotten":%s,"removed":%s,"ignored":%s}\n' \
+      "$n_counts" "$removed" "$([ "$ignore" = 1 ] && echo true || echo false)"
+  else
+    printf 'forgot %s item(s), removed %s local file(s)' "$n_counts" "$removed"
+    [ "$ignore" = 1 ] && printf ', now ignored by export' 
+    printf '\n'
+    [ "$keep" = 1 ] && echo "note: the local copies are still there - :MvsSync would treat a kept member as a new file" >&2
+  fi
+  return 0
 }
 
 # ------------------------------------------------------------------ status

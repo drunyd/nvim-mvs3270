@@ -221,13 +221,37 @@ check "put --json exits 0"                 '[ $rc = 0 ]'
 check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
 check "put --json output is one JSON line" 'printf "%s" "$out" | grep -q "put" && printf "%s" "$out" | grep -q "HERC01.PRACTICE.COBOL/A"'
 
-echo "== put with --json (regression: cmd_put used to parse its own JSON output)"
-JSON=1
-printf '//A JSON MODE\n' > mvs/HERC01.PRACTICE.COBOL/A
-out=$( ( cmd_put mvs/HERC01.PRACTICE.COBOL/A ) 2>&1 ); rc=$?
-JSON=0
-check "put --json exits 0"                 '[ $rc = 0 ]'
-check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+echo "== forget: drop a dataset, keep it out of later exports"
+( cmd_export 'HERC01.*' --force ) >/dev/null 2>&1
+check "PRACTICE.JCL mirrored again"        '[ -d mvs/HERC01.PRACTICE.JCL ]'
+out=$( ( cmd_forget HERC01.PRACTICE.JCL ) 2>&1 ); rc=$?
+check "forget exits 0"                     '[ $rc = 0 ]'
+check "local folder removed"               '[ ! -e mvs/HERC01.PRACTICE.JCL ]'
+check "record removed from the manifest"   '! grep -q "PRACTICE.JCL" <(grep "\"member\":" mvs/.mvs-mirror.json)'
+check "listed in ignored"                  'grep -q "\"ignored\": \"HERC01.PRACTICE.JCL\"" mvs/.mvs-mirror.json'
+check "status is quiet about it"           '! ( cmd_status 2>/dev/null | grep -q "PRACTICE.JCL" )'
+( MVS_VERBOSE=1 cmd_export 'HERC01.*' --force ) > "$WORK/out_forget" 2>&1
+check "export does not bring it back"      '[ ! -e mvs/HERC01.PRACTICE.JCL ]'
+check "export says it is forgotten"        'grep -q "forgotten" "$WORK/out_forget"'
+check "the ignored list survives an export" 'grep -q "\"ignored\": \"HERC01.PRACTICE.JCL\"" mvs/.mvs-mirror.json'
+( cmd_export 'HERC01.*' --list ) > "$WORK/out_fl" 2>&1
+check "picker list skips it too"           '! grep -qE "^HERC01.PRACTICE.JCL " "$WORK/out_fl"'
+
+echo "== forget: one member, keep the rest of the PDS"
+( cmd_forget HERC01.PRACTICE.COBOL/B ) >/dev/null 2>&1
+check "member file removed"                '[ ! -f mvs/HERC01.PRACTICE.COBOL/B ]'
+check "sibling member kept"                '[ -f mvs/HERC01.PRACTICE.COBOL/A ]'
+check "member no longer in the manifest"   '! grep -q "\"member\": \"B\"" mvs/.mvs-mirror.json'
+( cmd_export 'HERC01.*' --force ) >/dev/null 2>&1
+check "export skips the forgotten member"  '[ ! -f mvs/HERC01.PRACTICE.COBOL/B ] && [ -f mvs/HERC01.PRACTICE.COBOL/C ]'
+
+echo "== forget --dry-run / --keep-local"
+printf '//A X\n' > mvs/HERC01.PRACTICE.COBOL/A
+( cmd_forget --dry-run HERC01.PRACTICE.COBOL/A ) > "$WORK/out_fdry" 2>&1
+check "dry run lists but does not act"     'grep -q "would forget HERC01.PRACTICE.COBOL/A" "$WORK/out_fdry" && [ -f mvs/HERC01.PRACTICE.COBOL/A ]'
+( cmd_forget --keep-local HERC01.PRACTICE.COBOL/A ) >/dev/null 2>&1
+check "--keep-local leaves the file"       '[ -f mvs/HERC01.PRACTICE.COBOL/A ]'
+check "kept file is ignored anyway"        'grep -q "\"ignored\": \"HERC01.PRACTICE.COBOL/A\"" mvs/.mvs-mirror.json'
 
 echo "== project file discovery (no --config needed)"
 # the helper lives in lib/session.sh, which this test replaces with stubs - take the
