@@ -42,11 +42,13 @@ added without touching the plugin (`docs/CLI.md` §7).
 |---|---|
 | Neovim | 0.10+ (`vim.system`, `vim.ui.select`) |
 | 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Linux `s3270`/`x3270` package, Windows `s3270.exe`/`wc3270.exe` |
-| Helper CLI | bundled: `bin/mvs` (bash + `curl`) on Linux/macOS, `bin/mvs.ps1` (PowerShell) on Windows |
+| Helper CLI | bundled: `bin/mvs` (bash + `curl`) on Linux/macOS, `bin/mvs.ps1` (PowerShell 5.1+) on Windows, same interface and features |
 | Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j) |
 
 The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
-[`docs/WINDOWS.md`](docs/WINDOWS.md).
+[`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (v0.7.0), including the
+project mirror, `recover` and the logon route - and they share the manifest format, so a project
+mirrored on Linux can be pushed from Windows.
 
 Check with `:MvsHealth` — it reports `s3270 not found in PATH` rather than failing silently.
 

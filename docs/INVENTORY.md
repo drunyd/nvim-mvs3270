@@ -17,11 +17,13 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `test/*.lua`, `test/attach.sh` | headless tests against a live host | Linux (bash CLI) |
 | `m0/` | protocol research, measured timings, captured panels | Linux |
 | `docs/CLI.md` | interface spec for any implementation | written |
-| `docs/WINDOWS.md` | Windows setup + first-run checklist | written |
+| `docs/WINDOWS.md` | Windows setup, first-run checklist, PowerShell parity table | written |
 | `docs/TK5.md` | TK5/ISPF logon + logoff, stranded userid recovery, ports | live-verified |
 | `docs/TODO.md` | open items: install-file import, big-library export, dotted specs, PowerShell parity | note |
 | `docs/MIRROR.md` | project mirror: bulk get/save-back, manifest, selection | implemented (bash) |
-| `lib/mirror.sh` | export/status/which/put/sync + manifest | implemented, offline-tested |
+| `lib/mirror.sh` | export/status/which/put/sync/forget + manifest (bash) | implemented, offline-tested |
+| `lib/mvs3270-mirror.ps1` | the same for PowerShell | implemented, offline-tested |
+| `bin/mvs.ps1` | PowerShell CLI at parity (mirror, recover, logon route) | implemented, live-tested via pwsh on Linux |
 | `lua/mvs3270/picker.lua` | multi-select picker (all preselected) | implemented, offline-tested |
 | `docs/INVENTORY.md` | this file | — |
 

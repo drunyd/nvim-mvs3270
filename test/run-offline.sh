@@ -14,6 +14,16 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/mirror_plugin.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== PowerShell mirror (fake host)"
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -File "$HERE/test/mirror-ps.ps1" || fail=1
+elif [ -x /tmp/pwsh/pwsh ]; then
+  /tmp/pwsh/pwsh -NoProfile -File "$HERE/test/mirror-ps.ps1" || fail=1
+else
+  echo "  (skipped: pwsh not found)"
+fi
+
+echo
 echo "== filetype of mirrored files"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/filetype.lua')" -c 'qa!' || fail=1

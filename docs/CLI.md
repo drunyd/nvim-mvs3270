@@ -444,6 +444,11 @@ The interface above is deliberately transport-neutral. Two viable backends:
 
 ### 7.0 Already implemented: PowerShell + s3270/wc3270
 
+Status (v0.7.0): **full parity** - every command in this document, including the mirror
+(`export`, `status`, `sync`, `put`, `which`, `forget`), `recover`, the ISPF-aware
+logon/logoff and the logon route. The mirror file format is shared, so a project mirrored
+with the bash CLI can be pushed from Windows and the other way round.
+
 `bin/mvs.ps1` + `lib/mvs3270-core.ps1` implement this whole specification for Windows PowerShell 5.1:
 same commands, same JSON, same sequences as §4, launched by the plugin with
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File bin/mvs.ps1`. It has not yet been executed

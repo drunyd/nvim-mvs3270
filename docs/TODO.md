@@ -82,26 +82,20 @@ Also worth doing at the same time: member-aware completion for `:MvsEdit`/`:MvsI
 (complete dataset names, then members), and accepting `'quoted'` specs, because TSO users copy
 paste them.
 
-## 4. PowerShell parity
+## 4. PowerShell parity — done (v0.7.0)
 
-The bash CLI has moved on a lot since `bin/mvs.ps1` was last touched (v0.3.x). Missing there:
+`bin/mvs.ps1` now matches `bin/mvs`: mirror commands (`export`, `status`, `sync`, `put`,
+`which`, `forget`), `recover`, ISPF-aware logon/logoff and the logon route, plus the same
+manifest format (a mirror created by one implementation works in the other).
 
-| feature | bash | PowerShell |
-|---|---|---|
-| `export` / `status` / `sync` / `put` / `which` / `forget` | yes | **no** |
-| mirror manifest and selection | yes | **no** |
-| `recover` (console-driven TSO restart) | yes | **no** |
-| ISPF-aware logon/logoff (TK5) | yes | **no** |
-| `logon_route` / `ready_pattern` / `logon_enter_limit` | yes | **no** |
-| filetype detection / picker / autosave (plugin side) | yes | n/a (Lua) |
+Verified with portable pwsh 7 on Linux against the live TK5: export (6 downloaded, 7
+skipped - same as bash), status, put (two-phase), sync with a new member, conflict exit 6,
+`--force`, `forget` + ignored list surviving a re-export, `which`, `recover`, and a
+cross-implementation test (bash export -> PowerShell put -> bash status clean).
 
-Suggested order: 1) logon/logoff + route + recover (that is what strands a userid), 2) `which` and
-`put` (the autosave hook needs them, otherwise `:w` is silent on Windows), 3) `status`, 4) `sync`,
-5) `export`, 6) `forget`. Porting the manifest handling means porting the same line-oriented JSON
-parser; keep the file format identical, and keep the exit codes (`6` conflict, `7` partial).
-
-The offline test suite (`test/mirror.sh` with its fake host) is the reference implementation of the
-expected behaviour - a PowerShell version should be checked against the same cases.
+Still to check on the Windows box itself: `s3270.exe`/`wc3270.exe` startup
+(`Start-Process -WindowStyle Hidden`), Windows PowerShell 5.1 behaviour, and a path with
+spaces/backslashes in a real project folder.
 
 ## Known gaps not yet scheduled
 

@@ -145,6 +145,27 @@ Add-MpPreference -ExclusionPath 'C:\Users\<you>\projects\nvim-mvs3270'
 git -C C:\Users\<you>\projects\nvim-mvs3270 checkout -- .
 ```
 
+## 5.7 What the PowerShell CLI supports
+
+`bin/mvs.ps1` is at parity with `bin/mvs` (v0.7.0). Same commands, same JSON, same exit
+codes, same manifest file - a mirror created by one can be used by the other:
+
+| area | commands |
+|---|---|
+| connection / diagnostics | `health`, `log` |
+| datasets | `list`, `members`, `info`, `read`, `write`, `hash`, `delete`, `tso`, `submit`, `console` |
+| project mirror | `export`, `status`, `sync`, `put`, `which`, `forget` |
+| recovery | `recover` |
+| logon shaping | `logon_route`, `ready_pattern`, `logon_enter_limit` (config keys and env vars) |
+
+The mirror lives in `lib/mvs3270-mirror.ps1` (the counterpart of `lib/mirror.sh`), the
+session library in `lib/mvs3270-core.ps1`. Offline tests: `test/mirror-ps.ps1` (fake host,
+no credentials).
+
+One platform difference worth knowing: on Windows the emulator is `s3270.exe`/`wc3270.exe`
+started with `Start-Process -WindowStyle Hidden`; the session logic above it is the same
+code that runs on Linux.
+
 ## 6. Windows-specific notes
 
 - **Line endings.** `mvs.ps1` normalises everything to LF before hashing or uploading (IND$FILE can

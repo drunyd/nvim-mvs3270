@@ -30,11 +30,30 @@ if (-not $sessionLib) {
 }
 . $sessionLib
 
+# Project mirror (export/status/sync/put/while/forget). Separate file so the Windows side
+# mirrors the bash layout: lib/session.sh + lib/mirror.sh.
+$mirrorLib = Join-Path (Join-Path $root 'lib') 'mvs3270-mirror.ps1'
+if (-not (Test-Path -LiteralPath $mirrorLib)) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find the mirror library at {0}" -f $mirrorLib))
+    [Console]::Error.WriteLine("  the checkout looks incomplete - run 'git pull --tags'")
+    exit 2
+}
+. $mirrorLib
+
 $script:Json = ($env:MVS_JSON -eq '1')
 $script:TwoPhase = $false
 $script:ExpectHash = ''
 $script:Force = $false
 $script:ConfigFile = ''
+$script:ConfigMask = ''
+$script:SelectList = ''
+$script:ExcludeList = ''
+$script:MirrorTo = ''
+$script:ListOnly = $false
+$script:DryRun = $false
+$script:KeepLocal = $false
+$script:NoIgnore = $false
+$script:RemoteCheck = $false
 
 function Show-Usage {
     @'
@@ -54,11 +73,30 @@ commands:
   console "<command>"     MVS console command via the Hercules HTTP console
   log [lines]             diagnostics of the last run + recent host messages
 
+project mirror (see docs/MIRROR.md):
+  export [mask]           mirror matching datasets into the project folder
+                            --select A,B/C  --exclude A,B/C  --to DIR  --force  --list
+  status                  local vs manifest: clean / modified / missing / new
+  sync                    push every changed file back (one session)
+                            --select/--exclude  --force  --remote  --dry-run
+  put <path>              upload one mirror file  [--force] [--dry-run]
+  which <path>            which MVS name does this mirror file belong to?
+  forget <id|path>...     drop from the mirror, remember it  [--keep-local] [--no-ignore]
+  recover                 stop and restart TSO/TCAS: clears a userid stuck "IN USE"
+
 options:
   --json                  JSON output
   --user/--pass           TSO credentials
   --host/--port/--http    connection
   --model N               3270 model (default 4)
+  --select LIST      export/sync: only these datasets or DS/MEMBER ids
+  --exclude LIST     export/sync: leave these out
+  --to DIR           mirror root (default: MVS_MIRROR or .mvs3270 mirror_root or mvs)
+  --list             export: describe what the mask matches, transfer nothing
+  --dry-run          sync/put/forget: report, change nothing
+  --keep-local       forget: leave the files on disk
+  --no-ignore        forget: do not remember the decision
+  --remote           sync: also compare hashes with the host
   --attach PORT           drive an existing emulator script port (one TSO session per userid)
   --config FILE           read key = value settings (.mvs3270)
   --emulator NAME         s3270 (default) or wc3270 / full path
@@ -68,40 +106,6 @@ exit: 0 ok | 1 error | 2 usage | 3 auth/in-use | 4 host unreachable | 5 transfer
 }
 
 # ------------------------------------------------------------------ helpers
-function ConvertTo-JsonCompact($obj) { return ($obj | ConvertTo-Json -Compress -Depth 6) }
-
-function Emit-Error([string]$message, [int]$code) {
-    Write-Diag $message
-    [Console]::Error.WriteLine($message)
-    [Console]::Error.WriteLine(('details: mvs.ps1 log'))
-    exit $code
-}
-
-function Require-Password {
-    if ($script:S.Attach -gt 0) { return }
-    if ($script:S.Pass -and $script:S.Pass -ne '') { return }
-    if ([Console]::IsInputRedirected) {
-        Emit-Error 'no password: set MVS_PASS or pass --pass' 3
-    }
-    $sec = Read-Host -AsSecureString ("TSO password for {0}" -f $script:S.User)
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { $script:S.Pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-}
-
-function Get-NormalizedText([string]$path) {
-    $bytes = [IO.File]::ReadAllBytes($path)
-    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # latin1: byte-preserving
-    return ($text -replace "`r`n", "`n" -replace "`r", "`n")
-}
-
-function Write-TextFileLf([string]$path, [string]$text) {
-    if (-not $text.EndsWith("`n")) { $text += "`n" }
-    [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))
-}
-
-function New-TempPath { return [IO.Path]::Combine([IO.Path]::GetTempPath(), 'mvs' + [Guid]::NewGuid().ToString('N') + '.tmp') }
-
 function Wildcard-ToRegex([string]$mask) {
     # `*` = any run of characters, `%` and `?` = one character. Escaping first and then
     # rewriting the escaped star (the previous version) produced a regex that matched
@@ -117,25 +121,7 @@ function Wildcard-ToRegex([string]$mask) {
     return $sb.ToString()
 }
 
-function Get-DatasetNames([string]$output) {
-    $names = New-Object System.Collections.ArrayList
-    foreach ($line in ($output -split "`n")) {
-        $m = [regex]::Match($line, '^\s*(NONVSAM|ALIAS|CLUSTER|GDG|PATH)\s+-+\s+(\S+)')
-        if ($m.Success) { [void]$names.Add($m.Groups[2].Value) }
-    }
-    return $names.ToArray()
-}
 
-function Get-MemberNames([string]$output) {
-    $names = New-Object System.Collections.ArrayList
-    $inList = $false
-    foreach ($line in ($output -split "`n")) {
-        if ($line -match '--MEMBERS--') { $inList = $true; continue }
-        if (-not $inList) { continue }
-        if ($line -match '^\s*([A-Z$#@][A-Z0-9$#@]{0,7})\s*$') { [void]$names.Add($Matches[1]) }
-    }
-    return $names.ToArray()
-}
 
 # ------------------------------------------------------------------ commands
 function Invoke-Health {
@@ -238,100 +224,18 @@ function Invoke-Read([string]$spec, [string]$outFile) {
 function Invoke-Write([string]$spec, [string]$file, [bool]$twoPhase, [string]$expectHash, [bool]$force) {
     Require-Password
     if (-not (Test-Path $file)) { Emit-Error ("cannot read {0}" -f $file) 2 }
-    $normalized = New-TempPath
-    Write-TextFileLf $normalized (Get-NormalizedText $file)
-    $localHash = Get-LocalHash $normalized
-
-    Start-Logon
-    $backupFile = ''
-
-    # conflict guard
-    $hasRemote = $false
-    if (-not $force -and $expectHash) {
-        $remoteHash = $null
-        try { $remoteHash = Get-RemoteHash $spec } catch { $remoteHash = $null }
-        if ($remoteHash) {
-            $hasRemote = $true
-            if ($remoteHash -ne $expectHash.ToLowerInvariant()) {
-                Remove-Item -Force $normalized -ErrorAction SilentlyContinue
-                $msg = ("conflict: {0} changed on the host (expected {1}, actual {2})" -f $spec, $expectHash, $remoteHash)
-                if ($script:Json) {
-                    Write-Output (ConvertTo-JsonCompact ([ordered]@{ error = 'conflict'; name = $spec
-                        expected = $expectHash; actual = $remoteHash }))
-                }
-                Write-Diag $msg
-                [Console]::Error.WriteLine($msg)
-                exit 6
-            }
-        } else {
-            Remove-Item -Force $normalized -ErrorAction SilentlyContinue
-            Emit-Error ("conflict: {0} does not exist on the host (nothing to overwrite)" -f $spec) 6
-        }
-    } else {
-        try { $null = Get-RemoteHash $spec; $hasRemote = $true } catch { $hasRemote = $false }
-    }
-
-    # backup of what we are about to replace
-    if ($hasRemote) {
-        try {
-            $dir = Join-Path $script:S.CacheDir ('backups/{0}/{1}' -f $script:S.Host, $script:S.User)
-            if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-            $safe = ($spec -replace '[()]', '_')
-            $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
-            $backupFile = Join-Path $dir ('{0}.{1}.{2}' -f $safe, $stamp, (Get-RemoteHash $spec).Substring(0, 12))
-            $tmpBackup = New-TempPath
-            Transfer-Get $spec $tmpBackup
-            Copy-Item -Force $tmpBackup $backupFile
-            Remove-Item -Force $tmpBackup -ErrorAction SilentlyContinue
-        } catch { $backupFile = '' }
-    }
-
-    $mode = 'direct'
     try {
-        if ($twoPhase) {
-            $mode = 'two-phase'
-            $suffix = ([Guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpperInvariant()
-            $tempMember = 'M' + $suffix
-            $bakMember = 'B' + ([Guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpperInvariant()
-            $ds = ($spec -split '\(')[0]
-            $tempSpec = '{0}({1})' -f $ds, $tempMember
-            Transfer-Put $tempSpec $normalized
-
-            $verify = $null
-            try { $verify = Get-RemoteHash $tempSpec } catch { $verify = $null }
-            if ($verify -ne $localHash) {
-                try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
-                Emit-Error ("two-phase write failed: uploaded copy does not match {0}" -f $file) 5
-            }
-
-            if ($hasRemote) {
-                $r = Invoke-TsoCommand ("RENAME '{0}' '{1}({2})'" -f $spec, $ds, $bakMember)
-                if ($r -match 'ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED') {
-                    try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
-                    Emit-Error ("two-phase write failed: cannot create backup member ({0})" -f $r) 5
-                }
-            }
-            $r = Invoke-TsoCommand ("RENAME '{0}' '{1}'" -f $tempSpec, $spec)
-            if ($r -match 'ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED') {
-                if ($hasRemote) { $null = Invoke-TsoCommand ("RENAME '{0}({1})' '{2}'" -f $ds, $bakMember, $spec) }
-                try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
-                Emit-Error ("two-phase write failed: rename failed ({0})" -f $r) 5
-            }
-            if ($hasRemote) { try { $null = Invoke-TsoCommand ("DELETE '{0}({1})'" -f $ds, $bakMember) } catch { } }
-        } else {
-            Transfer-Put $spec $normalized
-        }
+        $result = Send-FileGuarded $spec $file $expectHash $force $twoPhase
     } catch {
-        Emit-Error ("transfer failed: {0}" -f $_.Exception.Message) 5
-    } finally {
-        Remove-Item -Force $normalized -ErrorAction SilentlyContinue
+        $code = 1
+        if ($_.Exception.Data.Contains('mvsCode')) { $code = [int]$_.Exception.Data['mvsCode'] }
+        Emit-Error $_.Exception.Message $code
     }
-
     if ($script:Json) {
         Write-Output (ConvertTo-JsonCompact ([ordered]@{ written = $spec; from = $file
-            bytes = (Get-Item $file).Length; sha256 = $localHash; mode = $mode }))
+            bytes = (Get-Item $file).Length; sha256 = $result.Sha; mode = $result.Mode }))
     } else {
-        Write-Output ("wrote {0} ({1} bytes, {2})" -f $spec, (Get-Item $file).Length, $mode)
+        Write-Output ("wrote {0} ({1} bytes, {2})" -f $spec, (Get-Item $file).Length, $result.Mode)
     }
 }
 
@@ -409,6 +313,13 @@ function Read-ConfigFile([string]$path) {
             'emulator'    { $script:S.Emulator = $val }
             'mode'        { if ($val -eq 'attach') { $script:S.Attach = [int]$script:S.Attach } }
             'attach_port' { $script:S.Attach = [int]$val }
+            'mask'        { $script:ConfigMask = $val }
+            'mirror_root' { $env:MVS_MIRROR = $val }
+            'mirror_autosave'      { }
+            'mirror_check_remote'  { }
+            'logon_route' { $script:S.LogonRoute = $val }
+            'ready_pattern' { $script:S.ReadyPattern = $val }
+            'logon_enter_limit' { $script:S.EnterLimit = [int]$val }
         }
     }
 }
@@ -438,6 +349,14 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--config') { $i++; $script:ConfigFile = [string]$argv[$i] }
     elseif ($a -eq '--emulator') { $i++; $script:S.Emulator = [string]$argv[$i] }
     elseif ($a -eq '--expect-hash') { $i++; $script:ExpectHash = [string]$argv[$i] }
+    elseif ($a -eq '--select') { $i++; $script:SelectList = [string]$argv[$i] }
+    elseif ($a -eq '--exclude') { $i++; $script:ExcludeList = [string]$argv[$i] }
+    elseif ($a -eq '--to') { $i++; $script:MirrorTo = [string]$argv[$i] }
+    elseif ($a -eq '--list') { $script:ListOnly = $true }
+    elseif ($a -eq '--dry-run') { $script:DryRun = $true }
+    elseif ($a -eq '--keep-local') { $script:KeepLocal = $true }
+    elseif ($a -eq '--no-ignore') { $script:NoIgnore = $true }
+    elseif ($a -eq '--remote') { $script:RemoteCheck = $true }
     elseif ($a.StartsWith('-')) { Emit-Error ("unknown option {0}" -f $a) 2 }
     else {
         if ($Cmd -eq '') { $Cmd = $a } else { [void]$CmdArgs.Add($a) }
@@ -446,6 +365,13 @@ while ($i -lt $argv.Count) {
 }
 
 Initialize-LogFile ($args -join ' ')
+if (-not $script:ConfigFile) {
+    $discovered = Find-ProjectFile
+    if ($discovered) {
+        $script:ConfigFile = $discovered
+        Add-Log ("config: {0} (discovered)" -f $discovered)
+    }
+}
 if ($script:ConfigFile) { Read-ConfigFile $script:ConfigFile }
 
 try {
@@ -465,15 +391,29 @@ try {
         'submit'  { if ($CmdArgs.Count -lt 1) { Emit-Error 'submit needs a file' 2 }; Invoke-Submit $CmdArgs[0] }
         'console' { if ($CmdArgs.Count -lt 1) { Emit-Error 'console needs a command' 2 }; Invoke-Console $CmdArgs[0] }
         'log'     { $n = if ($CmdArgs.Count -ge 1) { [int]$CmdArgs[0] } else { 40 }; Invoke-LogCommand $n }
+        'export'  { $mask = ''
+                    if ($CmdArgs.Count -ge 1) { $mask = $CmdArgs[0] }
+                    Invoke-Export $mask $script:SelectList $script:ExcludeList $script:MirrorTo $script:Force $script:ListOnly }
+        'status'  { Invoke-MirrorStatus $script:RemoteCheck }
+        'sync'    { Invoke-MirrorSync $script:SelectList $script:ExcludeList $script:Force $script:DryRun }
+        'put'     { if ($CmdArgs.Count -lt 1) { Emit-Error 'put needs a file' 2 }
+                    Invoke-MirrorPut $CmdArgs[0] $script:Force $script:DryRun }
+        'which'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'which needs a file' 2 }
+                    Invoke-Which $CmdArgs[0] }
+        'forget'  { if ($CmdArgs.Count -lt 1) { Emit-Error 'forget needs an id or a path' 2 }
+                    $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
+                    Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
+        'recover' { Require-Password; Invoke-Recover }
         ''        { Show-Usage; exit 2 }
         default   { Emit-Error ("unknown command: {0}" -f $Cmd) 2 }
     }
 } catch {
     $code = 1
     $msg = $_.Exception.Message
-    if ($msg -match 'not found in PATH|did not open its script port|no route|refused') { $code = 4 }
+    if ($_.Exception.Data.Contains('mvsCode')) { $code = [int]$_.Exception.Data['mvsCode'] }
+    elseif ($msg -match 'not found in PATH|did not open its script port|no route|refused') { $code = 4 }
     elseif ($msg -match 'authentication|IN USE|TOO MANY|LOGON REJECTED') { $code = 3 }
-    elseif ($msg -match 'transfer') { $code = 5 }
+    elseif ($msg -match 'transfer|refusing') { $code = 5 }
     Emit-Error $msg $code
 } finally {
     try { Stop-Logon } catch { }

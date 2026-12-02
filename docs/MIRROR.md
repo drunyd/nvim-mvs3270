@@ -3,10 +3,12 @@
 Goal: mirror a set of MVS datasets into the project folder so they can be browsed and edited as
 plain files, then pushed back. One direction per action, metadata-driven.
 
-**Status: implemented in bash** (`lib/mirror.sh`, `mvs export|status|which|put|sync`, plugin
-commands and picker). PowerShell parity still to come, from the same spec.
+**Status: implemented in bash and PowerShell** (`lib/mirror.sh` / `lib/mvs3270-mirror.ps1`,
+`mvs export|status|sync|put|which|forget`, plugin commands and picker). Both write the same
+manifest, so a project mirrored on one platform works on the other.
 
-Offline tests: `test/mirror.sh` (fake host, 37 assertions) and `test/run-offline.sh`.
+Offline tests: `test/mirror.sh` (bash, fake host), `test/mirror-ps.ps1` (PowerShell, fake
+host), both driven by `test/run-offline.sh`.
 
 ## Layout mapping
 

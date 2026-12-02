@@ -26,6 +26,9 @@ $cfgEmu    = 's3270';         if ($env:MVS_EMULATOR) { $cfgEmu = $env:MVS_EMULAT
 $cfgAttach = 0;               if ($env:MVS_ATTACH) { $cfgAttach = [int]$env:MVS_ATTACH }
 $cfgLogN   = 400;             if ($env:MVS_LOG_LINES) { $cfgLogN = [int]$env:MVS_LOG_LINES }
 $cfgCheck  = 'auto';          if ($env:MVS_HTTP_CHECK) { $cfgCheck = $env:MVS_HTTP_CHECK }
+$cfgRoute  = '';              if ($env:MVS_LOGON_ROUTE) { $cfgRoute = $env:MVS_LOGON_ROUTE }
+$cfgReady  = 'READY';         if ($env:MVS_READY_PATTERN) { $cfgReady = $env:MVS_READY_PATTERN }
+$cfgEnterL = 3;               if ($env:MVS_LOGON_ENTER_LIMIT) { $cfgEnterL = [int]$env:MVS_LOGON_ENTER_LIMIT }
 $cfgCache = $null
 if ($env:MVS_CACHE) { $cfgCache = $env:MVS_CACHE }
 elseif ($env:LOCALAPPDATA) { $cfgCache = Join-Path $env:LOCALAPPDATA 'mvs3270' }
@@ -43,6 +46,10 @@ $script:S = @{
     Attach     = $cfgAttach
     LogLines   = $cfgLogN
     HttpCheck  = $cfgCheck
+    LogonRoute = $cfgRoute
+    ReadyPattern = $cfgReady
+    EnterLimit = $cfgEnterL
+    CredsSent  = $false
     HttpState  = ''
     Verbose    = ($env:MVS_VERBOSE -eq '1')
     Quiet      = ($env:MVS_QUIET -eq '1')
@@ -249,6 +256,116 @@ function Test-LogonFatal {
     return 0
 }
 
+function Test-IspfShown {
+    return ((Get-Screen) -match 'ISPF primary option menu|ISPF PARMS|PANEL\s*:\s*ISP')
+}
+
+# Leave ISPF with PF(3): TK5 logs you straight into the primary option menu, and LOGOFF
+# typed there lands in the Option field ("INVALID OPTION SELECTED") - nothing logs off.
+function Exit-Ispf([int]$max = 3) {
+    for ($i = 0; $i -lt $max; $i++) {
+        if (-not (Test-IspfShown)) {
+            if ((Get-Screen) -match $script:S.ReadyPattern) { return $true }
+            return $false
+        }
+        Write-Verbose2 'leaving ISPF (PF3)'
+        [void](Invoke-Action 'PF(3)')
+        [void](Wait-Pattern 'READY|Option|ISPF|LOGON' 6000)
+        if ((Get-Screen) -match $script:S.ReadyPattern) { return $true }
+    }
+    return ((Get-Screen) -match $script:S.ReadyPattern)
+}
+
+# One step of the logon route. Returns $false for an unknown token.
+function Invoke-RouteToken([string]$token) {
+    $t = $token.Trim().ToLowerInvariant()
+    if ($t -eq '') { return $true }
+    switch -Exact ($t) {
+        'enter' { [void](Invoke-Action 'Enter'); return $true }
+        'ent'   { [void](Invoke-Action 'Enter'); return $true }
+        'e'     { [void](Invoke-Action 'Enter'); return $true }
+        'clear' { [void](Invoke-Action 'Clear'); return $true }
+        'attn'  { [void](Invoke-Action 'Attn'); return $true }
+        'pa1'   { [void](Invoke-Action 'Attn'); return $true }
+        'pa2'   { [void](Invoke-Action 'PA(2)'); return $true }
+        'tab'   { [void](Invoke-Action 'Tab'); return $true }
+        'wait'  { Start-Sleep -Milliseconds 500; return $true }
+    }
+    if ($t -match '^pf([0-9]{1,2})$') {
+        $n = [int]$Matches[1]
+        if ($n -ge 1 -and $n -le 24) { [void](Invoke-Action ('PF({0})' -f $n)); return $true }
+        return $false
+    }
+    if ($t -match '^wait:([0-9]+)$') {
+        $ms = [int]$Matches[1]
+        if ($ms -le 0) { $ms = 300 }
+        Start-Sleep -Milliseconds $ms
+        return $true
+    }
+    if ($t.StartsWith('type:')) {
+        [void](Invoke-Action ('String("{0}")' -f $token.Substring(5).Trim()))
+        return $true
+    }
+    if ($t -eq 'backtab') { [void](Invoke-Action 'BackTab'); return $true }
+    return $false
+}
+
+# Execute the configured route (comma separated), stopping at the first prompt.
+function Invoke-LogonRoute {
+    if (-not $script:S.LogonRoute) { return }
+    foreach ($raw in ($script:S.LogonRoute -split ',')) {
+        $tok = $raw.Trim()
+        if ($tok -eq '') { continue }
+        if (-not (Invoke-RouteToken $tok)) {
+            Write-Info ("logon route: ignoring unknown step '{0}'" -f $tok)
+            continue
+        }
+        Write-Verbose2 ("route: {0}" -f $tok)
+        Start-Sleep -Milliseconds 400
+        if ((Get-Screen) -match $script:S.ReadyPattern) { return }
+    }
+}
+
+# Walk from whatever panel we are on to a TSO command prompt: the explicit route first,
+# then PF(3) out of ISPF/menus, Enter through paging markers, error after N identical
+# screens.
+function Invoke-ReachReady {
+    Invoke-LogonRoute
+    $prev = ''
+    $same = 0
+    $limit = $script:S.EnterLimit
+    if ($limit -lt 1) { $limit = 3 }
+
+    for ($i = 0; $i -lt 20; $i++) {
+        $screen = Get-Screen
+        if ($screen -match $script:S.ReadyPattern) { return }
+        $rc = Test-LogonFatal
+        if ($rc -ne 0) { throw (New-MvsError $script:S.LastError $rc) }
+
+        if (Test-IspfShown) { if (Exit-Ispf 3) { return }; continue }
+        if ($screen -match 'TSO Applications') {
+            [void](Invoke-Action 'PF(3)'); [void](Wait-Pattern 'READY' 6000); continue
+        }
+        if ($screen -match '(?m)^\s*\*\*\*\s*$') {
+            [void](Invoke-Action 'Enter')
+            [void](Wait-Pattern 'READY|\*\*\*|ISPF|LOGON|PASSWORD' 6000)
+            continue
+        }
+        if ($prev -eq $screen) { $same++ } else { $same = 0 }
+        if ($same -ge $limit) {
+            $hint = ''
+            if (-not $script:S.LogonRoute) {
+                $hint = " - if this panel needs a specific key, set logon_route (e.g. logon_route = enter,enter,pf3) in .mvs3270"
+            }
+            throw (New-MvsError ("unexpected screen while reaching READY (no progress after {0} Enters){1}" -f ($limit + 1), $hint) 4)
+        }
+        $prev = $screen
+        [void](Invoke-Action 'Enter')
+        Start-Sleep -Milliseconds 350
+    }
+    throw (New-MvsError ("did not reach TSO READY (ready_pattern='{0}'; set logon_route or ready_pattern in .mvs3270 if this system needs a specific sequence)" -f $script:S.ReadyPattern) 4)
+}
+
 function Enter-Ready {
     [void](Invoke-Action 'Clear')
     Start-Sleep -Milliseconds 120
@@ -277,34 +394,35 @@ function Start-Logon {
         if ((Get-Screen) -match 'PASSWORD') {
             [void](Invoke-Action ('String("{0}")' -f $script:S.Pass))
             [void](Invoke-Action 'Enter')
+            $script:S.CredsSent = $true
             [void](Wait-Pattern 'TSO Applications|Welcome to the TSO|BROADCAST|NOT AUTHORIZED|IN USE|LOGON REJECTED|TOO MANY|ENTER LOGON' 10000)
             $rc = Test-LogonFatal
-            if ($rc -ne 0) { throw $script:S.LastError }
+            if ($rc -ne 0) { throw (New-MvsError $script:S.LastError $rc) }
         }
 
-        $prev = ''
-        $same = 0
-        for ($i = 0; $i -lt 8; $i++) {
-            $screen = Get-Screen
-            if ($screen -match 'TSO Applications') { break }
-            $rc = Test-LogonFatal
-            if ($rc -ne 0) { throw $script:S.LastError }
-            if ($prev -eq $screen) { $same++ } else { $same = 0 }
-            if ($same -ge 2) { throw 'unexpected screen during logon (no progress after 3 Enters)' }
-            $prev = $screen
-            [void](Invoke-Action 'Enter')
-            Start-Sleep -Milliseconds 400
-        }
-        if (-not ((Get-Screen) -match 'TSO Applications')) {
-            throw 'did not reach the TSO Applications menu'
+        # Welcome text, broadcasts, a menu, ISPF: the route and the walk know the shapes.
+        try {
+            Invoke-ReachReady
+        } catch {
+            # the password was accepted, so a TSO session exists: let Stop-Logon try to end
+            # it instead of leaving the userid stranded (IKT108I, then "IN USE" forever)
+            if ($script:S.CredsSent) { $script:S.LoggedOn = $true }
+            throw
         }
     }
 
     $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
-    [void](Invoke-Action 'PF(3)')
-    if (-not (Wait-Pattern 'READY' 8000)) {
+    if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
         [void](Invoke-Action 'PF(3)')
-        if (-not (Wait-Pattern 'READY' 8000)) { throw 'did not reach TSO READY' }
+        [void](Wait-Pattern 'READY' 5000)
+    }
+    if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
+        [void](Invoke-Action 'PF(3)')
+        if (-not (Wait-Pattern 'READY' 5000)) {
+            $script:S.LastError = ("did not reach TSO READY (ready_pattern='{0}')" -f $script:S.ReadyPattern)
+            $script:S.LoggedOn = $true
+            throw (New-MvsError $script:S.LastError 4)
+        }
     }
     $script:S.LoggedOn = $true
 }
@@ -336,6 +454,11 @@ function Stop-Logon {
     $ok = $false
     try {
         [void](Invoke-Action 'Attn')
+        # LOGOFF is a TSO command: from ISPF it just lands in the Option field and the
+        # session is left behind when the connection closes
+        try {
+            if (-not ((Get-Screen) -match $script:S.ReadyPattern)) { [void](Exit-Ispf 3) }
+        } catch { }
         [void](Invoke-Action 'Clear')
         Start-Sleep -Milliseconds 100
         [void](Invoke-Action ('String("LOGOFF")'))
@@ -363,6 +486,158 @@ function Stop-Logon {
         Write-Info ("WARNING: logoff failed: {0}" -f $_.Exception.Message)
     }
     $script:S.LoggedOn = $false
+}
+
+# An error carrying an exit code, so callers can distinguish a conflict (6) from a
+# transfer failure (5) without matching message text.
+function New-MvsError([string]$message, [int]$code = 1) {
+    $ex = New-Object System.Exception $message
+    $ex.Data['mvsCode'] = $code
+    return $ex
+}
+
+function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bool]$force, [bool]$twoPhase) {
+    if (Test-BinaryContent $file) {
+        throw (New-MvsError ("refusing to upload {0}: the local file is not text (binary members are not supported)" -f $spec) 5)
+    }
+    $normalized = New-TempPath
+    Write-TextFileLf $normalized (Get-NormalizedText $file)
+    $localHash = Get-LocalHash $normalized
+    $hasRemote = $false
+    $mode = 'direct'
+
+    try {
+        Start-Logon
+
+        # conflict guard
+        $remoteHash = $null
+        try { $remoteHash = Get-RemoteHash $spec } catch { $remoteHash = $null }
+        if ($remoteHash) {
+            $hasRemote = $true
+            $remoteCopy = New-TempPath
+            try {
+                Transfer-Get $spec $remoteCopy
+                if (Test-BinaryContent $remoteCopy) {
+                    throw (New-MvsError ("refusing to overwrite {0}: the host copy is not a text member" -f $spec) 5)
+                }
+            } finally { Remove-Item -Force $remoteCopy -ErrorAction SilentlyContinue }
+
+            if (-not $force -and $expectHash -and $expectHash -ne '-' -and $remoteHash -ne $expectHash.ToLowerInvariant()) {
+                $msg = ("conflict: {0} changed on the host (expected {1}, actual {2})" -f $spec, $expectHash, $remoteHash)
+                if ($script:Json) {
+                    Write-Output (ConvertTo-JsonCompact ([ordered]@{ error = 'conflict'; name = $spec
+                        expected = $expectHash; actual = $remoteHash }))
+                }
+                throw (New-MvsError $msg 6)
+            }
+            # backup of what we are about to replace
+            try {
+                $dir = Join-Path $script:S.CacheDir ('backups/{0}/{1}' -f $script:S.Host, $script:S.User)
+                if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+                $safe = ($spec -replace '[()]', '_')
+                $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+                $tmpBackup = New-TempPath
+                Transfer-Get $spec $tmpBackup
+                Copy-Item -Force $tmpBackup (Join-Path $dir ('{0}.{1}.{2}' -f $safe, $stamp, $remoteHash.Substring(0, 12)))
+                Remove-Item -Force $tmpBackup -ErrorAction SilentlyContinue
+            } catch { }
+        } elseif (-not $force -and $expectHash -and $expectHash -ne '-') {
+            throw (New-MvsError ("conflict: {0} does not exist on the host (nothing to overwrite)" -f $spec) 6)
+        }
+
+        if ($twoPhase) {
+            $mode = 'two-phase'
+            $suffix = ([Guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpperInvariant()
+            $tempMember = 'M' + $suffix
+            $bakMember = 'B' + ([Guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpperInvariant()
+            $ds = ($spec -split '\(')[0]
+            $tempSpec = '{0}({1})' -f $ds, $tempMember
+            Transfer-Put $tempSpec $normalized
+
+            $verify = $null
+            try { $verify = Get-RemoteHash $tempSpec } catch { $verify = $null }
+            if ($verify -ne $localHash) {
+                try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
+                throw (New-MvsError ("two-phase write failed: uploaded copy does not match {0}" -f $file) 5)
+            }
+            if ($hasRemote) {
+                $r = Invoke-TsoCommand ("RENAME '{0}' '{1}({2})'" -f $spec, $ds, $bakMember)
+                if ($r -match 'ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED') {
+                    try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
+                    throw (New-MvsError ("two-phase write failed: cannot create backup member ({0})" -f $r) 5)
+                }
+            }
+            $r = Invoke-TsoCommand ("RENAME '{0}' '{1}'" -f $tempSpec, $spec)
+            if ($r -match 'ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED') {
+                if ($hasRemote) { $null = Invoke-TsoCommand ("RENAME '{0}({1})' '{2}'" -f $ds, $bakMember, $spec) }
+                try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
+                throw (New-MvsError ("two-phase write failed: rename failed ({0})" -f $r) 5)
+            }
+            if ($hasRemote) { try { $null = Invoke-TsoCommand ("DELETE '{0}({1})'" -f $ds, $bakMember) } catch { } }
+        } else {
+            Transfer-Put $spec $normalized
+        }
+    } finally {
+        Remove-Item -Force $normalized -ErrorAction SilentlyContinue
+    }
+    return @{ Mode = $mode; Sha = $localHash }
+}
+
+# ------------------------------------------------------------------ shared helpers
+function ConvertTo-JsonCompact($obj) { return ($obj | ConvertTo-Json -Compress -Depth 6) }
+
+function Emit-Error([string]$message, [int]$code) {
+    Write-Diag $message
+    [Console]::Error.WriteLine($message)
+    [Console]::Error.WriteLine(('details: mvs.ps1 log'))
+    exit $code
+}
+
+function Require-Password {
+    if ($script:S.Attach -gt 0) { return }
+    if ($script:S.Pass -and $script:S.Pass -ne '') { return }
+    if ([Console]::IsInputRedirected) {
+        Emit-Error 'no password: set MVS_PASS or pass --pass' 3
+    }
+    $sec = Read-Host -AsSecureString ("TSO password for {0}" -f $script:S.User)
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { $script:S.Pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+function Get-NormalizedText([string]$path) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # latin1: byte-preserving
+    return ($text -replace "`r`n", "`n" -replace "`r", "`n")
+}
+
+function Write-TextFileLf([string]$path, [string]$text) {
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))
+}
+
+function New-TempPath { return [IO.Path]::Combine([IO.Path]::GetTempPath(), 'mvs' + [Guid]::NewGuid().ToString('N') + '.tmp') }
+
+# ------------------------------------------------------------------ listing parsers
+# LISTC names and LISTDS member lists: needed by the CLI and by the mirror library.
+function Get-DatasetNames([string]$output) {
+    $names = New-Object System.Collections.ArrayList
+    foreach ($line in ($output -split "`n")) {
+        $m = [regex]::Match($line, '^\s*(NONVSAM|ALIAS|CLUSTER|GDG|PATH)\s+-+\s+(\S+)')
+        if ($m.Success) { [void]$names.Add($m.Groups[2].Value) }
+    }
+    return $names.ToArray()
+}
+
+function Get-MemberNames([string]$output) {
+    $names = New-Object System.Collections.ArrayList
+    $inList = $false
+    foreach ($line in ($output -split "`n")) {
+        if ($line -match '--MEMBERS--') { $inList = $true; continue }
+        if (-not $inList) { continue }
+        if ($line -match '^\s*([A-Z$#@][A-Z0-9$#@]{0,7})\s*$') { [void]$names.Add($Matches[1]) }
+    }
+    return $names.ToArray()
 }
 
 # ------------------------------------------------------------------ TSO
@@ -478,4 +753,130 @@ function Submit-Deck([string]$deckFile) {
     $stream.Flush()
     $stream.Dispose(); $client.Dispose()
     Write-Info ("submitted {0} to {1}:3505" -f (Split-Path $deckFile -Leaf), $script:S.Host)
+}
+
+# ------------------------------------------------------------------ stuck userid
+# A TSO session whose terminal disappeared stays "WAITING FOR RECONNECT" and the userid
+# answers IN USE; JES2 reports it as NON-CANCELABLE. The only way back is to stop and
+# restart the TCAS/TSO started task, which has to be done on the console:
+#   P TSO      -> IKT010D  n USERS ACTIVE, REPLY 'SIC' OR 'FSTOP'
+#   R nn,SIC   -> sessions ended (may ask again: IKT012D - reply 'U')
+#   S TSO      -> TCAS ACCEPTING LOGONS
+function Get-ReplyId([string[]]$lines) {
+    $id = ''
+    foreach ($l in $lines) {
+        if ($l -match '\*([0-9]{2})\s+IKT[0-9]{3}D') { $id = $Matches[1] }
+    }
+    return $id
+}
+
+function Get-ReplyKind([string[]]$lines) {
+    $kind = ''
+    foreach ($l in $lines) {
+        if ($l -match 'IKT([0-9]{3})D') { $kind = 'IKT' + $Matches[1] + 'D' }
+    }
+    return $kind
+}
+
+function Invoke-HttpConsoleRaw([string]$command) {
+    if (-not (Test-HttpConsole)) { return @() }
+    $url = 'http://{0}:{1}/cgi-bin/tasks/syslog' -f $script:S.Host, $script:S.Http
+    $body = 'command=' + [Uri]::EscapeDataString($command)
+    try {
+        $resp = Invoke-WebRequest -Uri $url -Method Post -Body $body -UseBasicParsing -TimeoutSec 15
+        return (($resp.Content -replace "`0", '') -split "`n")
+    } catch { return @() }
+}
+
+# The console POST returns the page tail, so everything here looks only at the lines after
+# the command echo - otherwise yesterday's "IEF403I TSO - STARTED" matches.
+function Get-ConsoleReply([string]$command) {
+    $lines = Invoke-HttpConsoleRaw $command
+    $out = New-Object System.Collections.ArrayList
+    $seen = $false
+    foreach ($l in $lines) {
+        if ($l -match 'input entered for console') { $seen = $true; continue }
+        if ($seen) { [void]$out.Add($l) }
+    }
+    return $out.ToArray()
+}
+
+function Test-TsoActive {
+    # Only the started-task row ("TSO  TSO  STEP1 ...") means it is up: the
+    # "MAX VTAM TSO USERS" counter and "TIME SHARING USERS" stay behind after it ends.
+    $reply = Get-ConsoleReply '/D A,L'
+    foreach ($l in $reply) {
+        if ($l -match '^\s*/?\s*TSO\s+TSO\b') { return $true }
+        if ($l -match '^\s*TSO\s+TSO\s+STEP') { return $true }
+    }
+    return $false
+}
+
+function Get-TsoAnswers {
+    $answered = @{}
+    for ($i = 0; $i -lt 12; $i++) {
+        $reply = Get-ConsoleReply '/D R'
+        $id = ''
+        foreach ($l in $reply) {
+            if ($l -match '\*([0-9]{2})\s+IKT[0-9]{3}D') {
+                if (-not $answered.ContainsKey($Matches[1])) { $id = $Matches[1] }
+            }
+        }
+        if (-not $id) { return $true }
+        $answered[$id] = $true
+        $kind = Get-ReplyKind $reply
+        if ($kind -eq 'IKT012D') {
+            Write-Verbose2 ("reply {0}: U (termination)" -f $id)
+            [void](Invoke-HttpConsoleRaw ("/R {0},U" -f $id))
+        } else {
+            Write-Verbose2 ("reply {0}: SIC ({1})" -f $id, $kind)
+            [void](Invoke-HttpConsoleRaw ("/R {0},SIC" -f $id))
+        }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+function Invoke-Recover {
+    if (-not (Test-HttpConsole)) {
+        Emit-Error ("recover needs the Hercules console at http://{0}:{1}/ - set http in .mvs3270" -f $script:S.Host, $script:S.Http) 2
+    }
+    [void](Invoke-HttpConsoleRaw '/P TSO')
+    Start-Sleep -Seconds 1
+    if (-not (Get-TsoAnswers)) {
+        Emit-Error ("TSO did not accept a reply - check the console at http://{0}:{1}/" -f $script:S.Host, $script:S.Http) 1
+    }
+    $stopped = $false
+    for ($i = 0; $i -lt 20; $i++) {
+        if (-not (Test-TsoActive)) { $stopped = $true; break }
+        [void](Get-TsoAnswers)
+        Start-Sleep -Seconds 1
+    }
+    if (-not $stopped) {
+        Emit-Error ("TSO did not stop (still active after 20s) - see the console at http://{0}:{1}/" -f $script:S.Host, $script:S.Http) 1
+    }
+    [void](Invoke-HttpConsoleRaw '/S TSO')
+    Start-Sleep -Seconds 2
+    [void](Get-TsoAnswers)
+    for ($i = 0; $i -lt 20; $i++) {
+        if (Test-TsoActive) { Write-Output 'TSO restarted - logon should work now'; return }
+        Start-Sleep -Seconds 1
+    }
+    Emit-Error ("TSO did not come back - check the console at http://{0}:{1}/" -f $script:S.Host, $script:S.Http) 1
+}
+
+# ------------------------------------------------------------------ project file
+# Walk up from the working directory for .mvs3270 / .mvs3270rc, the same rule the plugin
+# and the bash CLI use, so `mvs export` inside a project folder needs no --config.
+function Find-ProjectFile {
+    $dir = (Get-Location).Path
+    while ($true) {
+        foreach ($name in @('.mvs3270', '.mvs3270rc')) {
+            $p = Join-Path $dir $name
+            if (Test-Path $p) { return $p }
+        }
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { return '' }
+        $dir = $parent
+    }
 }

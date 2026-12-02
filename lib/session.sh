@@ -715,8 +715,9 @@ _console_reply() { # <command> -> just the reply
     END { for (i = start + 1; i <= NR; i++) print line[i] }'
 }
 
-_tso_active() { # is the TSO started task up?
-  _console_reply '/D A,L' | grep -qE 'TSO +TSO|MAX VTAM TSO USERS *$'
+_tso_active() { # is the TSO started task up? (the "MAX VTAM TSO USERS" counter remains
+                # after the task ends, so it is not a liveness signal)
+  _console_reply '/D A,L' | grep -qE '^/ *TSO +TSO|^ *TSO +TSO +STEP'
 }
 
 mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
