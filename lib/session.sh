@@ -34,8 +34,19 @@ MVS_ATTACH=${MVS_ATTACH:-}
 # 3270 connection available, set MVS_HTTP_CHECK=off (or leave auto and let the probe
 # fail once) and everything else keeps working.
 MVS_HTTP_CHECK=${MVS_HTTP_CHECK:-auto}      # auto | on | off
+# Logon route: the panels between "password accepted" and a TSO command prompt are not
+# the same everywhere (welcome text, broadcast messages, ISPF, a menu). The adaptive
+# walk below handles the common cases; this lets you spell out the sequence for your
+# system, e.g.  MVS_LOGON_ROUTE="enter,enter,pf3"
+# Tokens: enter | pf1..pf24 | pa1 | pa2 | clear | attn | wait[:ms] | type:TEXT
+MVS_LOGON_ROUTE=${MVS_LOGON_ROUTE:-}
+# What counts as a command prompt (extended regex, case-insensitive).
+MVS_READY_PATTERN=${MVS_READY_PATTERN:-READY}
+# How many Enter presses without a screen change before giving up.
+MVS_LOGON_ENTER_LIMIT=${MVS_LOGON_ENTER_LIMIT:-3}
 _mvs_http_state=""                          # cached probe result
 
+_mvs_creds_sent=0
 _mvs_pid=""
 _mvs_port=""
 _mvs_started=0
@@ -279,26 +290,74 @@ _leave_ispf() { # _leave_ispf [max] - PF(3) out of ISPF, return 0 when READY
   local i=0 max="${1:-3}" rc=1
   while [ "$i" -lt "$max" ]; do
     i=$((i + 1))
-    _ispf_shown || { scrn | grep -qi READY && return 0; return 1; }
+    _ispf_shown || { scrn | grep -qiE "$MVS_READY_PATTERN" && return 0; return 1; }
     _log "leaving ISPF (PF3)"
     act 'PF(3)'
     _wait_pat "READY|Option|ISPF|LOGON" 6000 || true
-    scrn | grep -qi READY && return 0
+    scrn | grep -qiE "$MVS_READY_PATTERN" && return 0
     rc=0
   done
-  scrn | grep -qi READY && return 0
+  scrn | grep -qiE "$MVS_READY_PATTERN" && return 0
   return "$rc"
 }
 
 # Walk from whatever panel we are on to a TSO READY prompt: paging markers ("***"),
 # broadcasts and the TK4 menu need Enter, ISPF needs PF(3), and two identical screens
 # in a row mean we are stuck.
+# Run one token of the logon route.
+_route_token() { # <token>; returns 1 for an unknown token
+  local tok="${1,,}" n
+  case "$tok" in
+    enter|ent|e)   act Enter ;;
+    clear|clr)     act Clear ;;
+    attn|pa1)      act Attn ;;
+    pa2)           act 'PA(2)' ;;
+    tab)           act Tab ;;
+    backtab|btab)  act BackTab ;;
+    pf[0-9]|pf[0-9][0-9])
+      n="${tok#pf}"
+      [ "$n" -ge 1 ] && [ "$n" -le 24 ] || return 1
+      act "PF($n)" ;;
+    wait)          sleep 0.5 ;;
+    wait:*)        sleep "$(awk -v m="${tok#wait:}" 'BEGIN{ m=m+0; if (m<=0) m=300; printf "%.3f", m/1000 }')" ;;
+    type:*)        act "String(\"${1#*:}\")" ;;
+    "")            return 0 ;;
+    *)             return 1 ;;
+  esac
+  return 0
+}
+
+# Execute MVS_LOGON_ROUTE (comma-separated). Stops early if a command prompt appears.
+_route_run() {
+  [ -n "${MVS_LOGON_ROUTE:-}" ] || return 0
+  local tok rest="${MVS_LOGON_ROUTE},"
+  while [ -n "$rest" ]; do
+    tok="${rest%%,*}"
+    rest="${rest#*,}"
+    tok="$(printf '%s' "$tok" | sed -e 's/^ *//' -e 's/ *$//')"
+    [ -n "$tok" ] || continue
+    if ! _route_token "$tok"; then
+      _log "logon route: ignoring unknown step '$tok'"
+      continue
+    fi
+    _vlog "route: $tok"
+    # let the panel settle, but do not waste time if READY is already there
+    _wait_change 400 || sleep 0.2
+    scrn | grep -qiE "$MVS_READY_PATTERN" && return 0
+  done
+  return 0
+}
+
+# Walk from whatever panel we are on to a TSO command prompt. The explicit route (if any)
+# runs first; everything else is inferred, because a panel that needs one Enter today gets
+# an extra broadcast line tomorrow.
 _reach_ready() {
-  local i=0 cur prev="" same=0 rc
-  while [ "$i" -lt 14 ]; do
+  local i=0 cur prev="" same=0 rc limit="${MVS_LOGON_ENTER_LIMIT:-3}"
+  _route_run
+  while [ "$i" -lt 20 ]; do
     i=$((i + 1))
     cur=$(scrn)
-    printf '%s' "$cur" | grep -qi "READY" && return 0
+    printf '%s' "$cur" | grep -qiE "$MVS_READY_PATTERN" && return 0
     _login_fatal; rc=$?
     [ "$rc" != 0 ] && return "$rc"
     if _ispf_shown; then
@@ -319,15 +378,19 @@ _reach_ready() {
     else
       same=0
     fi
-    if [ "$same" -ge 2 ]; then
-      MVS_LAST_ERROR="unexpected screen while reaching READY (no progress after 3 Enters)"
+    if [ "$same" -ge "$limit" ]; then
+      MVS_LAST_ERROR="unexpected screen while reaching READY (no progress after $((limit + 1)) Enters)"
+      if [ -z "${MVS_LOGON_ROUTE:-}" ]; then
+        MVS_LAST_ERROR="$MVS_LAST_ERROR - if this panel needs a specific key, set logon_route \
+(e.g. logon_route = enter,enter,pf3) in .mvs3270"
+      fi
       return 4
     fi
     prev="$cur"
     act Enter
     _wait_change 3000 || sleep 0.3
   done
-  MVS_LAST_ERROR="did not reach TSO READY"
+  MVS_LAST_ERROR="did not reach TSO READY (ready_pattern='$MVS_READY_PATTERN'; set logon_route or ready_pattern in .mvs3270 if this system needs a specific sequence)"
   return 4
 }
 
@@ -338,17 +401,18 @@ mvs_login() {
     # borrowed session: do not log on, just find TSO READY
     local i
     for i in 1 2 3; do
-      scrn | grep -qi "READY" && { _mvs_logged_on=1; return 0; }
+      scrn | grep -qiE "$MVS_READY_PATTERN" && { _mvs_logged_on=1; return 0; }
       act 'PF(3)'; sleep 0.3
     done
     mvs_ready
-    if scrn | grep -qi "READY"; then
+    if scrn | grep -qiE "$MVS_READY_PATTERN"; then
       _mvs_logged_on=1; return 0
     fi
     MVS_LAST_ERROR="attached session is not at TSO READY - log on (and reach READY) in that emulator first"
     _login_bail 4 || return $?
   fi
   _mvs_started=1
+  _mvs_creds_sent=0
   MVS_LAST_ERROR=""
   local rc
 
@@ -362,6 +426,7 @@ mvs_login() {
 
   if scrn | grep -q "PASSWORD"; then
     act "String(\"$MVS_PASS\")"; act Enter
+    _mvs_creds_sent=1
     # wait for a meaningful panel instead of blindly sleeping
     _wait_pat "TSO Applications|Welcome to the TSO|BROADCAST|NOT AUTHORIZED|IN USE|LOGON REJECTED|TOO MANY|ENTER LOGON|IKJ56410I" 8000 || true
     _login_fatal; rc=$?
@@ -372,14 +437,27 @@ mvs_login() {
   local rc2
   _reach_ready; rc2=$?
   if [ "$rc2" != 0 ]; then
+    # the password was accepted, so a TSO session exists: let the cleanup try to log off
+    # (mvs_logoff knows how to back out of ISPF/menus) instead of leaving it stranded
+    if [ "${_mvs_creds_sent:-0}" = 1 ]; then
+      _mvs_logged_on=1
+      _vlog "credentials were accepted: the session exists, logoff will be attempted"
+    fi
     _login_bail "$rc2"; return $?
   fi
 
   _mvs_login_ts=$(date +%H.%M.%S)
-  act 'PF(3)'
-  if ! _wait_pat "READY" 5000; then
+  if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
     act 'PF(3)'
-    _wait_pat "READY" 5000 || { MVS_LAST_ERROR="did not reach TSO READY"; _login_bail 4; return $?; }
+    _wait_pat "$MVS_READY_PATTERN" 5000 || true
+  fi
+  if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
+    act 'PF(3)'
+    if ! _wait_pat "$MVS_READY_PATTERN" 5000; then
+      MVS_LAST_ERROR="did not reach TSO READY (ready_pattern='$MVS_READY_PATTERN')"
+      _mvs_logged_on=1          # we are logged on; let the cleanup log off
+      _login_bail 4; return $?
+    fi
   fi
   _mvs_logged_on=1
   return 0
@@ -410,6 +488,7 @@ _verify_logoff_log() { # poll the host log, up to ~6 s (skipped without the HTTP
 }
 
 mvs_logoff() {
+  _vlog "logoff: started=$_mvs_started logged_on=${_mvs_logged_on:-0} creds=${_mvs_creds_sent:-0}"
   [ "$_mvs_started" = 1 ] || return 0
   if [ "$_mvs_attached" = 1 ]; then
     # leave the borrowed session logged on and tidy: a fresh READY prompt
@@ -431,12 +510,12 @@ mvs_logoff() {
   # LOGOFF is a TSO command: from ISPF it just lands in the Option field as an invalid
   # option, and a closed connection then strands the userid (IKT108I, "IN USE" forever
   # until TSO is restarted). Walk back to a command prompt first.
-  if ! scrn | grep -qi READY; then
+  if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
     _leave_ispf 3 || true
   fi
   act Clear; sleep 0.1
   act Enter; sleep 0.2
-  [ "$(scrn | grep -c READY)" = 0 ] && _leave_ispf 2 || true
+  scrn | grep -qiE "$MVS_READY_PATTERN" || _leave_ispf 2 || true
   act "String(\"LOGOFF\")"
   act Enter
 
@@ -473,7 +552,7 @@ mvs_logoff() {
 mvs_ready() { # force a freshly painted READY prompt with a real input field
   act Clear; sleep 0.1
   act Enter
-  _wait_pat "READY" 5000 || true
+  _wait_pat "$MVS_READY_PATTERN" 5000 || true
 }
 
 _page_loop() { # collects paged output; writes to $1, echoes the page count
@@ -587,41 +666,82 @@ _reply_id() { # _reply_id <console text> -> the "nn" of the last outstanding WTO
   printf '%s\n' "$1" | grep -oE '\*[0-9]{2} IKT[0-9]{3}D' | tail -1 | tr -d '* ' | cut -c1-2
 }
 
-mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
-  local out id
-  _con '/P TSO' >/dev/null || return $?
-  sleep 1
-  out=$(_con '/D R')          # outstanding replies
-  id=$(_reply_id "$out")
-  if [ -z "$id" ]; then
-    # no WTOR: TSO may have stopped immediately (zero users); just make sure it is up
-    echo "no outstanding TSO reply - starting TSO" >&2
-  else
-    _vlog "reply $id: SIC"
-    out=$(_con "/R $id,SIC")
-    sleep 2
-    local id2; id2=$(_reply_id "$out")
-    if [ -n "$id2" ]; then
-      _vlog "reply $id2: U"
-      _con "/R $id2,U" >/dev/null
-      sleep 2
-    fi
-  fi
-  # wait until the old TCAS is gone
-  local i=0
-  while [ "$i" -lt 15 ]; do
+_reply_kind() { # _reply_kind <console text> -> IKT010D | IKT001D | IKT012D
+  printf '%s\n' "$1" | grep -oE 'IKT[0-9]{3}D' | tail -1
+}
+
+# Answer every outstanding TSO WTOR until there are none: SIC for "USERS ACTIVE",
+# U for the termination prompt. Returns non-zero if a prompt survives ten rounds.
+_recover_answers() {
+  local i=0 out id kind
+  while [ "$i" -lt 10 ]; do
     i=$((i + 1))
-    out=$(_con '/D A,TSO')
-    printf '%s' "$out" | grep -qE 'TSO.*(ACTIVE|STARTED)' || break
+    out=$(_con '/D R')                 # operator display: outstanding replies
+    id=$(_reply_id "$out")
+    [ -z "$id" ] && return 0
+    kind=$(_reply_kind "$out")
+    case "$kind" in
+      IKT012D) _vlog "reply $id: U (termination)"; _con "/R $id,U" >/dev/null ;;
+      *)       _vlog "reply $id: SIC ($kind)";     _con "/R $id,SIC" >/dev/null ;;
+    esac
+    sleep 2
+  done
+  return 1
+}
+
+# The syslog is the reliable place to see "TSO ENDED" / "TCAS INITIALIZED": the reply to
+# /D A,L shows a summary line, not the messages.
+_console_log() { # _console_log [lines]
+  curl -s --max-time 10 "http://$MVS_HOST:$MVS_HTTP/cgi-bin/tasks/syslog?msgcount=${1:-80}&norefresh=1" 2>/dev/null \
+    | tr -d '\000' | sed -e 's/<[^>]*>//g'
+}
+
+_wait_tso_up() { # <seconds>: poll until the TSO started task is active again
+  local i=0 limit="${1:-20}"
+  while [ "$i" -lt "$limit" ]; do
+    i=$((i + 1))
+    _tso_active && return 0
     sleep 1
   done
+  return 1
+}
+
+# The console POST returns the page tail, which still contains yesterday's messages, so
+# everything here looks only at the lines *after* the command echo.
+_console_reply() { # <command> -> just the reply
+  _con "$1" | awk '
+    /input entered for console/ { start = NR; next }
+    { line[NR] = $0 }
+    END { for (i = start + 1; i <= NR; i++) print line[i] }'
+}
+
+_tso_active() { # is the TSO started task up?
+  _console_reply '/D A,L' | grep -qE 'TSO +TSO|MAX VTAM TSO USERS *$'
+}
+
+mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
+  local out
+  _con '/P TSO' >/dev/null || return $?
+  sleep 1
+  # P TSO asks how to proceed (SIC = end the sessions now); answer everything it asks.
+  _recover_answers || { echo "TSO did not accept a reply - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2; return 1; }
+  # the address space has to be gone before starting it again, otherwise the old sessions
+  # simply reconnect to the new TCAS (that is how "0002 USERS ACTIVE" survived a restart)
+  local i=0
+  while [ "$i" -lt 20 ]; do
+    i=$((i + 1))
+    _tso_active || break
+    _recover_answers >/dev/null 2>&1 || true
+    sleep 1
+  done
+  if _tso_active; then
+    echo "TSO did not stop (still active after 20s) - see the console at http://$MVS_HOST:$MVS_HTTP/" >&2
+    return 1
+  fi
   _con '/S TSO' >/dev/null
-  sleep 3
-  out=$(_con '/D A,TSO')
-  id=$(_reply_id "$out")
-  [ -n "$id" ] && { _con "/R $id,SIC" >/dev/null; sleep 2; }
-  out=$(_con '/D A,TSO')
-  if printf '%s' "$out" | grep -qE 'IKT005I|IKT007I|TSO.*(ACTIVE|STARTED)'; then
+  sleep 2
+  _recover_answers >/dev/null 2>&1 || true
+  if _wait_tso_up 20; then
     echo "TSO restarted - logon should work now"
     return 0
   fi

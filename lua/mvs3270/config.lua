@@ -14,6 +14,9 @@ M.defaults = {
   pass_env = nil,
   pass_cmd = nil,
   model = 4,
+  logon_route = nil,        -- "enter,enter,pf3": extra steps between password and READY
+  ready_pattern = nil,      -- what counts as a command prompt (default: READY)
+  logon_enter_limit = nil,  -- Enters without a screen change before giving up (default 3)
   -- session
   mode = "worker",        -- "worker" = own short-lived session, "attach" = borrow an emulator
   attach_port = nil,

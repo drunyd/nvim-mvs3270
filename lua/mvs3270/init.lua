@@ -74,6 +74,9 @@ function M.show_config()
       (M.config.mode == "attach") and "n/a (borrowing a session)"
       or (M.config.pass and "set" or "will prompt")),
     ("model      : %s"):format(M.config.model),
+    ("logon route: %s"):format(
+      (type(M.config.logon_route) == "table") and table.concat(M.config.logon_route, ",")
+      or (M.config.logon_route or "(automatic)")),
     ("mask       : %s"):format(M.config.mask or ("%s.*"):format(M.config.user)),
     ("mirror     : %s (autosave %s)"):format(M.mirror_dir(), tostring(M.config.mirror_autosave)),
     ("two_phase  : %s"):format(tostring(M.config.two_phase)),
@@ -91,6 +94,7 @@ local PROJECT_KEYS = {
   "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
   "cli_kind", "cli_path", "emulator", "http_check",
+  "logon_route", "ready_pattern", "logon_enter_limit",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
   "filetype_detect", "filetypes",
 }
@@ -146,6 +150,11 @@ sync_cli = function()
       MVS_LOG_LINES = M.config.log_lines and tostring(M.config.log_lines) or nil,
       MVS_EMULATOR = M.config.emulator or nil,
       MVS_MIRROR = M.config.mirror_root or "mvs",
+      MVS_LOGON_ROUTE = (type(M.config.logon_route) == "table")
+        and table.concat(M.config.logon_route, ",") or M.config.logon_route,
+      MVS_READY_PATTERN = M.config.ready_pattern,
+      MVS_LOGON_ENTER_LIMIT = M.config.logon_enter_limit
+        and tostring(M.config.logon_enter_limit) or nil,
       MVS_QUIET = "1",
     },
     attach = (M.config.mode == "attach") and M.config.attach_port or nil,

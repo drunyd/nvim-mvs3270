@@ -70,6 +70,33 @@ Without `--config`, `bin/mvs` walks up from the working directory looking for `.
 `mvs export`, `mvs status`, `mvs sync` pick up host/user/pass/mask and the mirror keys
 without arguments. `--config FILE` still wins when given.
 
+### 2.0a Logon route (`logon_route`, `ready_pattern`, `logon_enter_limit`)
+
+Between "password accepted" and a TSO command prompt there is no fixed sequence: welcome text,
+broadcast messages, a TK4-style menu, ISPF. The implementation walks it (PF3 out of ISPF/menus,
+Enter through `***` paging and broadcast panels, error after N identical screens), and these keys
+override the parts that are site-specific:
+
+```
+logon_route       = enter,enter,pf3    # executed right after the password, before the walk
+ready_pattern     = READY              # regex that means "command prompt" (case-insensitive)
+logon_enter_limit = 3                  # consecutive Enters with no screen change -> give up
+```
+
+Route tokens: `enter`, `pf1`..`pf24`, `pa1`, `pa2`, `clear`, `attn`, `tab`, `backtab`,
+`wait` (500 ms), `wait:<ms>`, `type:<text>`. Unknown tokens are logged and skipped. The route stops
+early when the prompt appears, so a partial route is safe.
+
+Env equivalents: `MVS_LOGON_ROUTE`, `MVS_READY_PATTERN`, `MVS_LOGON_ENTER_LIMIT`.
+
+Rules every implementation must keep:
+
+- If the password was accepted, a TSO session exists. A failure to find the prompt must still log
+  off - otherwise the userid is stranded (`IKT108I WAITING FOR RECONNECT`, then `IN USE` forever
+  until TSO is restarted).
+- Never press Enter blindly more than `logon_enter_limit` times on an unchanged screen: TSO counts
+  failed logon attempts and locks the userid (`IKJ605I TOO MANY ATTEMPTS`).
+
 ### 2.1 Attach mode
 
 `--attach PORT` (or `MVS_ATTACH=PORT`) drives an **existing** emulator session instead of logging on:

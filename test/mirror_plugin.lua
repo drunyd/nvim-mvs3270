@@ -21,7 +21,7 @@ cmd="${args[0]}"
 case "$cmd" in
   which)
     case "${args[1]}" in
-      */HERC01.PRACTICE.JCL/HELLO) echo '{"id":"HERC01.PRACTICE.JCL/HELLO","ds":"HERC01.PRACTICE.JCL","member":"HELLO","kind":"MEM","tracked":true}' ;;
+      */HERC01.PRACTICE.JCL/HELLO) echo "{\"id\":\"HERC01.PRACTICE.JCL/HELLO\",\"ds\":\"HERC01.PRACTICE.JCL\",\"member\":\"HELLO\",\"kind\":\"MEM\",\"tracked\":true,\"route\":\"$MVS_LOGON_ROUTE\",\"pattern\":\"$MVS_READY_PATTERN\",\"limit\":\"$MVS_LOGON_ENTER_LIMIT\"}" ;;
       */HERC01.PRACTICE.JCL/NEW)   echo '{"id":"HERC01.PRACTICE.JCL/NEW","ds":"HERC01.PRACTICE.JCL","member":"NEW","kind":"MEM","tracked":false}' ;;
       *) echo '{"error":"outside"}' >&2; exit 3 ;;
     esac ;;
@@ -29,6 +29,8 @@ case "$cmd" in
     echo '{"clean":1,"modified":1,"missing":0,"new":1,"files":[{"state":"modified","id":"HERC01.PRACTICE.JCL/HELLO"},{"state":"new","id":"HERC01.PRACTICE.JCL/NEW"}]}' ;;
   sync)
     echo '{"pushed":2,"failed":0,"conflicts":0}' ;;
+  env)
+    echo "{\"logon_route\":\"$MVS_LOGON_ROUTE\",\"ready\":\"$MVS_READY_PATTERN\",\"limit\":\"$MVS_LOGON_ENTER_LIMIT\"}" ;;
   put)
     echo '{"put":"HERC01.PRACTICE.JCL/HELLO","from":"x","bytes":8,"sha256":"abc","mode":"two-phase"}' ;;
   export)
@@ -123,5 +125,14 @@ vim.cmd("edit " .. vim.fn.fnameescape(tmp .. "/outside.txt"))
 vim.cmd("write")
 vim.wait(1500, function() return false end, 100)
 print(("outside ignored   : %s"):format(tostring(#vim.fn.readfile(calls) == 0)))
+
+-- logon_route must reach the CLI as an environment variable (string or list)
+reset_calls()
+mvs.setup({ pass = "x", mirror_root = "mvs", cli_command = { tmp .. "/bin/mvs" },
+            logon_route = { "enter", "enter", "pf3" }, ready_pattern = "READY|READY-", logon_enter_limit = 5 })
+local envres = run(function(cb) mvs.which(tmp .. "/mvs/HERC01.PRACTICE.JCL/HELLO", cb) end)
+print(("logon_route passed : %s"):format(tostring(envres and envres.route)))
+print(("ready_pattern      : %s"):format(tostring(envres and envres.pattern)))
+print(("enter limit        : %s"):format(tostring(envres and envres.limit)))
 
 print("done")

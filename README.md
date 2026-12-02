@@ -183,6 +183,11 @@ mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
 # filetypes = { SOMEQUAL = "jcl" }   # extra qualifier -> filetype
+
+# --- logon (only if your system needs it) -------------------------------
+# logon_route     = enter,enter,pf3  # steps from password to a TSO prompt
+# ready_pattern   = READY            # what counts as the prompt
+# logon_enter_limit = 3              # Enters with no screen change before giving up
 ```
 
 Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
@@ -221,6 +226,39 @@ attach_port = 4000
 - if your session is inside an application, the plugin presses `PF3` until it reaches READY
 
 Attach mode is also simply fast: `list` ≈ 0.8 s, `read` ≈ 0.6 s, because there is no logon at all.
+
+## When logon does not land on a TSO prompt
+
+Systems differ after the password: a welcome panel that needs one Enter, a broadcast message, a menu,
+ISPF. The plugin walks that automatically (`PF(3)` out of ISPF/menus, Enter through paging and
+broadcast panels), but two knobs cover the rest:
+
+```ini
+# .mvs3270 - the exact sequence your system wants, executed after the password is accepted
+logon_route = enter,enter,pf3
+```
+
+Tokens: `enter`, `pf1`…`pf24`, `pa1`, `pa2`, `clear`, `attn`, `tab`, `wait` / `wait:1500` (ms),
+`type:TEXT`. After each step it settles briefly and stops as soon as a prompt appears; unknown tokens
+are logged and skipped. The route runs **before** the automatic walk, so a route that only covers the
+first panels is fine.
+
+Two more knobs for odd systems:
+
+```ini
+ready_pattern      = READY          # what counts as a command prompt (regex, case-insensitive)
+logon_enter_limit  = 3              # Enters without a screen change before giving up
+```
+
+`ready_pattern` is worth knowing on a non-English system (`BEREIT`), and `logon_enter_limit` when a
+system needs more Enters than the default. If logon still fails, the message now says which pattern
+it was looking for and suggests `logon_route`.
+
+Env equivalents for the CLI: `MVS_LOGON_ROUTE`, `MVS_READY_PATTERN`, `MVS_LOGON_ENTER_LIMIT`.
+
+```
+:MvsConfig          " shows the route in effect ("(automatic)" when unset)
+```
 
 ## TK5 / ISPF
 

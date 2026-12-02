@@ -364,6 +364,9 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       mode) [ "$val" = attach ] && MVS_ATTACH="${MVS_ATTACH:-0}" ;;
       attach_port) MVS_ATTACH="$val" ;;
       mask) MVS_MASK="$val" ;;
+      logon_route) MVS_LOGON_ROUTE="$val" ;;
+      ready_pattern) MVS_READY_PATTERN="$val" ;;
+      logon_enter_limit) MVS_LOGON_ENTER_LIMIT="$val" ;;
       mirror_root) MVS_MIRROR="$val" ;;
       mirror_autosave) MVS_MIRROR_AUTOSAVE="$val" ;;
       mirror_check_remote) MVS_MIRROR_CHECK_REMOTE="$val" ;;

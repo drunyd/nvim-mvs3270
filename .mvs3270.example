@@ -30,5 +30,13 @@ pass      = secret          # simplest; keep this file out of git (it is gitigno
 # pass_env = MVS_PASS       # take it from an environment variable
 # pass_cmd = pass show mvs/herc01   # run a command; first line is the password
 
+# Logon route: some systems show welcome/broadcast panels (or a menu) between the password
+# and a TSO command prompt. The plugin walks them automatically; spell the sequence out
+# only if that is not enough. Tokens: enter | pf1..pf24 | pa1 | pa2 | clear | attn |
+# tab | wait[:ms] | type:TEXT
+# logon_route       = enter,enter,pf3
+# ready_pattern     = READY          # what counts as a command prompt (regex)
+# logon_enter_limit = 3              # Enters without a screen change before giving up
+
 two_phase = true            # upload to a temp member, verify, then rotate/RENAME
 backup    = true            # keep a copy of the host version before overwriting
