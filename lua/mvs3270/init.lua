@@ -7,6 +7,7 @@ local cli = require("mvs3270.cli")
 local buf = require("mvs3270.buf")
 local project = require("mvs3270.project")
 local config = require("mvs3270.config")
+local picker = require("mvs3270.picker")
 
 local sync_cli   -- forward declaration (defined after the project loader)
 
@@ -29,6 +30,7 @@ function M.setup(opts)
   end
   M.reload_project()      -- project file overrides setup() for the keys it sets
   sync_cli()
+  M.setup_autosave()
   -- follow the buffer/cwd, so :MvsConfig is right in any project (and after :cd)
   local grp = vim.api.nvim_create_augroup("mvs3270_project", { clear = true })
   vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged", "BufWinEnter" }, {
@@ -69,6 +71,7 @@ function M.show_config()
       or (M.config.pass and "set" or "will prompt")),
     ("model      : %s"):format(M.config.model),
     ("mask       : %s"):format(M.config.mask or ("%s.*"):format(M.config.user)),
+    ("mirror     : %s (autosave %s)"):format(M.mirror_dir(), tostring(M.config.mirror_autosave)),
     ("two_phase  : %s"):format(tostring(M.config.two_phase)),
     ("backup     : %s"):format(tostring(M.config.backup)),
   }
@@ -84,6 +87,7 @@ local PROJECT_KEYS = {
   "host", "port", "http", "model", "user", "pass", "pass_env", "pass_cmd",
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
   "cli_kind", "cli_path", "emulator", "http_check",
+  "mirror_root", "mirror_autosave", "mirror_check_remote",
 }
 
 --- Where to start looking for `.mvs3270`: the directory of the current buffer if it
@@ -135,6 +139,7 @@ sync_cli = function()
       MVS_PAGE_DELAY = M.config.page_delay and tostring(M.config.page_delay) or nil,
       MVS_LOG_LINES = M.config.log_lines and tostring(M.config.log_lines) or nil,
       MVS_EMULATOR = M.config.emulator or nil,
+      MVS_MIRROR = M.config.mirror_root or "mvs",
       MVS_QUIET = "1",
     },
     attach = (M.config.mode == "attach") and M.config.attach_port or nil,
@@ -389,6 +394,222 @@ function M.diff_buffer(b, cb)
     vim.api.nvim_open_win(db, true, { split = "below", height = math.min(#out + 1, 20) })
     if cb then cb(db) end
   end)
+end
+
+-- ---------------------------------------------------------------- project mirror
+-- The mirror root is relative to the project file (or the cwd), matching what the CLI
+-- does when it is run from the same directory.
+function M.mirror_dir()
+  local base = M.project.path and vim.fn.fnamemodify(M.project.path, ":p:h") or project_start()
+  return vim.fs.normalize(vim.fs.joinpath(base, M.config.mirror_root or "mvs"))
+end
+
+--- Which MVS name does a local path belong to? (nil when it is not in the mirror)
+function M.which(path, cb)
+  cli.run({ "which", path }, { json = true }, function(res, err)
+    if not res then return cb(nil, err) end
+    cb(res, nil)
+  end)
+end
+
+--- List what a mask matches, with members - one session, no transfers.
+M.export_list = with_pass(function(mask, cb)
+  local args = { "export", mask or "", "--list" }
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res.datasets or {}, nil, 0)
+  end)
+end)
+
+--- export the given ids (dataset names and/or DS/MEMBER) - one session.
+M.export_run = with_pass(function(mask, ids, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "export", mask or "" }
+  if opts.select and opts.select ~= "" then
+    table.insert(args, "--select"); table.insert(args, opts.select)
+  elseif ids and #ids > 0 then
+    table.insert(args, "--select"); table.insert(args, table.concat(ids, ","))
+  end
+  if opts.exclude and opts.exclude ~= "" then
+    table.insert(args, "--exclude"); table.insert(args, opts.exclude)
+  end
+  if opts.force then table.insert(args, "--force") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.status = with_pass(function(opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "status" }
+  if opts.remote then table.insert(args, "--remote") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+M.sync = with_pass(function(ids, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "sync" }
+  if ids and #ids > 0 then
+    table.insert(args, "--select"); table.insert(args, table.concat(ids, ","))
+  end
+  if opts.force then table.insert(args, "--force") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+--- Push one local file back to MVS using the manifest's hash as the guard.
+M.put = with_pass(function(path, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "put", path }
+  if opts.force then table.insert(args, "--force") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+local function bulk_notify(res)
+  notify(("mirror: %d downloaded, %d unchanged, %d skipped, %d failed")
+    :format(res.got or 0, res.same or 0, res.skipped or 0, res.failed or 0),
+    (res.failed or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+end
+
+--- :MvsExport - list the mask, pick datasets/members, download the selection.
+function M.export_flow(mask)
+  mask = (mask and mask ~= "") and mask or M.config.mask
+  M.export_list(mask, function(datasets, err, code)
+    if not datasets then
+      return notify(("listing failed: %s"):format(err or code), vim.log.levels.ERROR)
+    end
+    if #datasets == 0 then
+      return notify(("no datasets match %s"):format(mask or M.config.user), vim.log.levels.WARN)
+    end
+    local rows = {}
+    for _, d in ipairs(datasets) do
+      local note = ("%s %s"):format(d.kind or "?", d.recfm or "")
+      if d.skipped then note = note .. " (not text - skipped by default)" end
+      table.insert(rows, {
+        id = d.name, label = d.name, note = note, checked = not d.skipped,
+      })
+      for _, m in ipairs(d.members or {}) do
+        table.insert(rows, {
+          id = d.name .. "/" .. m, label = m, depth = 1, group = d.name, checked = true,
+        })
+      end
+    end
+    picker.multi(rows, { title = "export " .. (mask or "all") }, function(ids)
+      if not ids then return end
+      if #ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
+      notify(("exporting %d item(s) ..."):format(#ids))
+      M.export_run(mask, ids, {}, function(res, e2, c2)
+        if not res then
+          return notify(("export failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+        end
+        bulk_notify(res)
+      end)
+    end)
+  end)
+end
+
+--- :MvsStatus - what changed locally, in a scratch buffer.
+function M.status_flow(opts, cb)
+  cb = cb or function() end
+  M.status(opts or {}, function(res, err, code)
+    if not res then
+      return notify(("status failed: %s"):format(err or code), vim.log.levels.ERROR)
+    end
+    local out = {
+      ("mirror: %s"):format(M.mirror_dir()),
+      "",
+      ("%d modified, %d new, %d missing, %d clean"):format(
+        res.modified or 0, res.new or 0, res.missing or 0, res.clean or 0),
+    }
+    for _, f in ipairs(res.files or {}) do
+      table.insert(out, ("  %-9s %s"):format(f.state, f.id))
+    end
+    if #(res.files or {}) == 0 then table.insert(out, "  (nothing to push)") end
+    local b = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(b, 0, -1, false, out)
+    vim.bo[b].filetype = "mvsstatus"
+    vim.bo[b].modifiable = false
+    vim.api.nvim_open_win(b, true, { split = "below", height = math.min(#out, 15) })
+    cb(res)
+  end)
+end
+
+--- :MvsSync - pick the changed files, then push the selection in one session.
+function M.sync_flow(opts, cb)
+  opts = opts or {}
+  cb = cb or function() end
+  M.status(opts, function(res, err, code)
+    if not res then
+      return notify(("status failed: %s"):format(err or code), vim.log.levels.ERROR)
+    end
+    local files = res.files or {}
+    if #files == 0 then
+      notify("nothing to push - the mirror matches the manifest")
+      return cb(res)
+    end
+    local rows = {}
+    for _, f in ipairs(files) do
+      table.insert(rows, { id = f.id, label = f.id, note = f.state, checked = true })
+    end
+    picker.multi(rows, { title = "push to MVS" }, function(ids)
+      if not ids then return cb(nil) end
+      if #ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
+      notify(("pushing %d file(s) ..."):format(#ids))
+      M.sync(ids, opts, function(sres, e2, c2)
+        if not sres then
+          return notify(("sync failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+        end
+        notify(("pushed %d, failed %d, conflicts %d"):format(
+          sres.pushed or 0, sres.failed or 0, sres.conflicts or 0),
+          (sres.failed or 0) + (sres.conflicts or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        cb(sres)
+      end)
+    end)
+  end)
+end
+
+--- :MvsPut - push the current file (used by hand, and by the save hook).
+function M.put_file(path, opts)
+  opts = opts or {}
+  M.put(path, opts, function(res, err, code)
+    if not res then
+      if code == 6 then
+        return notify(("%s changed on the host - :MvsSync to review, or force with :MvsPut!")
+          :format(path), vim.log.levels.ERROR)
+      end
+      return notify(("put failed: %s"):format(err or code), vim.log.levels.ERROR)
+    end
+    notify(("put %s (%s)"):format(res.put, res.mode))
+  end)
+end
+
+--- Install the "saving a mirrored file pushes it back" hook.
+function M.setup_autosave()
+  if not M.config.mirror_autosave then return end
+  local grp = vim.api.nvim_create_augroup("mvs3270_autosave", { clear = true })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = grp,
+    callback = function(args)
+      local name = vim.api.nvim_buf_get_name(args.buf)
+      local root = M.mirror_dir()
+      if name == "" or vim.fn.filereadable(name) ~= 1 then return end
+      if vim.fs.normalize(name):sub(1, #root) ~= root then return end
+      M.put_file(name)
+    end,
+  })
 end
 
 --- Diagnostics of the last run: what was attempted, the final screen, host messages.

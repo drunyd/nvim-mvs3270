@@ -5,6 +5,7 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 . "$HERE/lib/session.sh"
+. "$HERE/lib/mirror.sh"
 
 PROG=${0##*/}
 _log_file_init "$@"
@@ -21,6 +22,18 @@ commands:
   members <ds>            list members of a partitioned dataset
   info <ds>               DCB attributes + volume of a dataset
   read <ds(member)> [out] download a member to <out> (default: stdout)
+  export [mask]           mirror matching datasets into the project folder
+                          (PDS -> folder, members -> files, SEQ -> file). options:
+                            --select A,B/C     only these datasets/members
+                            --exclude A,B/C    leave these out
+                            --to DIR           mirror root (default \`mvs\`)
+                            --force            re-download even when unchanged
+                            --list             just list what the mask matches
+  which <path>            which MVS name does this mirror file belong to?
+  put <path> [--force]    upload one mirror file back (module of "save = push")
+  status                  local vs manifest: clean / modified / missing / new
+  sync                    push every changed file back (one session). options:
+                            --select/--exclude, --force, --remote, --dry-run
   write <ds(member)> <file> [options]
                           upload a member. options:
                             --expect-hash H   refuse if the host copy differs
@@ -48,7 +61,7 @@ options:
   --verbose         progress on stderr
   --quiet           no progress on stderr
 exit: 0 ok | 1 error | 2 usage | 3 auth/in-use | 4 host unreachable | 5 transfer failed |
-      6 conflict (host copy changed)
+      6 conflict (host copy changed) | 7 partial (bulk command had failures)
 EOF
 }
 
@@ -101,7 +114,7 @@ record_exit() {
     echo "details: $PROG log" >&2
   fi
 }
-cleanup() { record_exit; mvs_logoff; session_stop; }
+cleanup() { record_exit; _mf_cleanup_tmp; _sel_free; mvs_logoff; session_stop; }
 trap cleanup EXIT INT TERM
 
 # ------------------------------------------------------------------ commands
@@ -123,29 +136,13 @@ cmd_health() {
 
 # TSO LISTC accepts "*" only as a complete qualifier ("HERC01.*.JCL" works,
 # "HERC01.CMD*" and "*" do not). So: list everything under the longest literal
-# qualifier prefix, then filter locally with a shell-ish glob.
-glob_to_re() { # glob_to_re <mask>
-  printf '%s' "$1" | sed -e 's/[.[\^$()+{}|]/\\&/g' -e 's/\*/.*/g' -e 's/%/./g' -e 's/?/./g'
-}
-
+# qualifier prefix, then filter locally with a shell-ish glob (mask_* live in lib/mirror.sh).
 cmd_list() {
   need_pass
   local mask="${1:-$MVS_USER}"
   mask=$(printf '%s' "$mask" | tr 'a-z' 'A-Z')
 
-  # longest literal prefix of qualifiers
-  local base="" rest="$mask" q
-  while [ -n "$rest" ]; do
-    q="${rest%%.*}"
-    case "$q" in
-      *'*'*|*'%'*|*'?'*) break ;;
-    esac
-    base="${base:+$base.}$q"
-    case "$rest" in
-      *.*) rest="${rest#*.}" ;;
-      *) rest="" ;;
-    esac
-  done
+  local base; base=$(mask_literal_base "$mask")
   if [ -z "$base" ]; then
     echo "list: the mask must start with a literal qualifier (e.g. HERC01.*.JCL)" >&2
     exit 2
@@ -154,7 +151,7 @@ cmd_list() {
   mvs_tso "LISTC LEVEL('$base')" || exit $?
   local names
   if printf '%s' "$mask" | grep -qE '[*%?]'; then
-    local re; re="^$(glob_to_re "$mask")\$"
+    local re; re="^$(mask_to_re "$mask")\$"
     _vlog "mask: $mask -> /$re/"
     names=$(parse_dsnames < "$MVS_OUT" | grep -E "$re")
   else
@@ -231,122 +228,14 @@ cmd_write() {
   done
   [ -r "$file" ] || { echo "cannot read $file" >&2; exit 2; }
 
-  local lsha; lsha=$(sha256sum "$file" | awk '{print $1}')
-
   mvs_login || exit $?
-
-  # ---- conflict guard: the remote copy must still be what we downloaded -------
-  local tmp; tmp=$(mktemp)
-  local has_remote=0
-  if xfer_get "$(norm_ds "$spec")" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-    has_remote=1
-    local rsha; rsha=$(sha256sum "$tmp" | awk '{print $1}')
-    _log_add "remote hash: $rsha"
-    if [ -n "$expect" ] && [ "$expect" != "$rsha" ] && [ "$force" = 0 ]; then
-      rm -f "$tmp"
-      mvs_diag "conflict on $spec: remote changed since download"
-      if [ "$JSON" = 1 ]; then
-        printf '{"error":"conflict","name":"%s","expected":"%s","actual":"%s"}\n' \
-          "$(jesc "$spec")" "$(jesc "$expect")" "$rsha"
-      else
-        echo "conflict: $spec changed on the host" >&2
-        echo "  expected $expect" >&2
-        echo "  actual   $rsha" >&2
-        echo "  re-read the member, or force with --force" >&2
-      fi
-      exit 6
-    fi
-    # ---- backup before overwriting ------------------------------------------
-    local bdir="$MVS_CACHE/backups/$MVS_HOST/$MVS_USER"
-    mkdir -p "$bdir" 2>/dev/null
-    local bname; bname=$(printf '%s' "$spec" | tr '()' '__')
-    local bfile="$bdir/${bname}.$(date -u +%Y%m%dT%H%M%SZ).${rsha:0:12}"
-    if cp "$tmp" "$bfile" 2>/dev/null; then
-      _log_add "backup: $bfile"
-    fi
-  elif [ -n "$expect" ] && [ "$force" = 0 ]; then
-    rm -f "$tmp"
-    mvs_diag "member $spec does not exist on the host, but a hash was expected"
-    echo "conflict: $spec does not exist on the host (nothing to overwrite)" >&2
-    exit 6
-  fi
-  rm -f "$tmp"
-
-  # ---- two-phase: temp member -> verify -> rotate target to backup -> rename ---
-  # TSO RENAME refuses to overwrite ("MEMBER x ALREADY EXISTS"), so an existing member
-  # is first rotated to a backup member, then the verified upload is renamed in.
-  local mode="direct" tmpmem="" bakmem="" rename_failed=0
-  local ds="${spec%%(*}"
-  if [ "$two_phase" = 1 ]; then
-    mode="two-phase"
-    tmpmem="M$(date +%N | cut -c1-6)"
-    bakmem="B$(date +%N | cut -c7-12)"
-    local target="$ds($tmpmem)"
-    _log_add "two-phase: uploading to $target"
-
-    if ! xfer_put "$(norm_ds "$target")" "$file"; then
-      mvs_diag "upload failed for $target: ${MVS_LAST_ERROR:-unknown}"
-      echo "transfer failed: ${MVS_LAST_ERROR:-unknown}" >&2
-      exit 5
-    fi
-
-    # verify the uploaded copy byte-for-byte
-    local back; back=$(mktemp)
-    local ok=1
-    if xfer_get "$(norm_ds "$target")" "$back" 2>/dev/null && [ -s "$back" ]; then
-      [ "$(sha256sum "$back" | awk '{print $1}')" = "$lsha" ] || ok=0
-    else
-      ok=0
-    fi
-    rm -f "$back"
-    if [ "$ok" = 0 ]; then
-      mvs_tso "DELETE '$target'" >/dev/null 2>&1
-      mvs_diag "two-phase verify failed for $target (content mismatch after upload)"
-      echo "two-phase write failed: uploaded copy does not match $file" >&2
-      exit 5
-    fi
-
-    if [ "${has_remote:-0}" = 1 ]; then
-      if ! mvs_tso_ok "RENAME '$spec' '$ds($bakmem)'"; then
-        mvs_tso "DELETE '$target'" >/dev/null 2>&1
-        mvs_diag "two-phase: cannot rotate $spec to $ds($bakmem): ${MVS_LAST_ERROR:-unknown}"
-        echo "two-phase write failed: cannot create backup member (${MVS_LAST_ERROR:-unknown})" >&2
-        exit 5
-      fi
-      _log_add "rotated $spec -> $ds($bakmem)"
-    fi
-
-    if ! mvs_tso_ok "RENAME '$target' '$spec'"; then
-      rename_failed=1
-      mvs_diag "two-phase: RENAME $target -> $spec failed: ${MVS_LAST_ERROR:-unknown}"
-      # roll back so the member is never left missing
-      if [ "${has_remote:-0}" = 1 ]; then
-        mvs_tso_ok "RENAME '$ds($bakmem)' '$spec'" \
-          && _log_add "rolled back $ds($bakmem) -> $spec" \
-          || _log_add "ROLLBACK FAILED: backup member is $ds($bakmem)"
-      fi
-      mvs_tso "DELETE '$target'" >/dev/null 2>&1
-      echo "two-phase write failed: rename failed (${MVS_LAST_ERROR:-unknown})" >&2
-      exit 5
-    fi
-    _log_add "renamed $target -> $spec"
-
-    if [ "${has_remote:-0}" = 1 ]; then
-      mvs_tso "DELETE '$ds($bakmem)'" >/dev/null 2>&1 && _log_add "removed backup $ds($bakmem)"
-    fi
-  else
-    if ! xfer_put "$(norm_ds "$spec")" "$file"; then
-      mvs_diag "upload failed for $spec: ${MVS_LAST_ERROR:-unknown}"
-      echo "transfer failed: ${MVS_LAST_ERROR:-unknown}" >&2
-      exit 5
-    fi
-  fi
+  mirror_put_one "$spec" "$file" "$expect" "$force" "$two_phase" || exit $?
 
   if [ "$JSON" = 1 ]; then
     printf '{"written":"%s","from":"%s","bytes":%s,"sha256":"%s","mode":"%s"}\n' \
-      "$(jesc "$spec")" "$(jesc "$file")" "$(wc -c <"$file")" "$lsha" "$mode"
+      "$(jesc "$spec")" "$(jesc "$file")" "$(wc -c <"$file")" "$PUT_SHA" "$PUT_MODE"
   else
-    echo "wrote $spec ($(wc -c <"$file") bytes, $mode)"
+    echo "wrote $spec ($(wc -c <"$file") bytes, $PUT_MODE)"
   fi
 }
 
@@ -462,6 +351,10 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       model) MVS_MODEL="$val" ;;
       mode) [ "$val" = attach ] && MVS_ATTACH="${MVS_ATTACH:-0}" ;;
       attach_port) MVS_ATTACH="$val" ;;
+      mask) MVS_MASK="$val" ;;
+      mirror_root) MVS_MIRROR="$val" ;;
+      mirror_autosave) MVS_MIRROR_AUTOSAVE="$val" ;;
+      mirror_check_remote) MVS_MIRROR_CHECK_REMOTE="$val" ;;
       backend) : ;;   # only the emulator backend exists today
     esac
   done < "$CONFIG_FILE"
@@ -475,6 +368,11 @@ case "$CMD" in
   read)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_read "${ARGS[0]}" "${ARGS[1]:--}" ;;
   write)    [ ${#ARGS[@]} -ge 2 ] || { usage; exit 2; }; cmd_write "${ARGS[@]}" ;;
   hash)     [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_hash "${ARGS[0]}" ;;
+  export)   cmd_export "${ARGS[@]}" ;;
+  status)   cmd_status "${ARGS[@]}" ;;
+  which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[0]}" ;;
+  put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
+  sync)     cmd_sync "${ARGS[@]}" ;;
   log)      cmd_log "${ARGS[0]:-40}" ;;
   delete)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_delete "${ARGS[0]}" ;;
   tso)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_tso "${ARGS[0]}" ;;

@@ -22,3 +22,7 @@ x3scr*
 last.log
 last.log.prev
 backups/
+
+# project mirror metadata (regenerable with "mvs export")
+.mvs-mirror.json
+.mvs-mirror.json.tmp.*

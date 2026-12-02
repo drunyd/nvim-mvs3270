@@ -125,6 +125,53 @@ copy exists, it is copied to the local cache first:
 ~/.cache/mvs3270/backups/<host>/<user>/<DS>_<MEMBER>_.<UTC-ts>.<sha12>
 ```
 
+### `export [mask] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--list]`
+
+Mirror datasets into the project folder (see `docs/MIRROR.md`): a PDS becomes a directory
+named with its full dotted name, its members become files, a sequential dataset becomes a
+file of the same name. **One session for the whole batch** — this is a bulk command, not a
+loop over other commands.
+
+```
+LISTC LEVEL(<literal prefix>)     names            (1 TSO command)
+LISTDS '<ds>' MEMBERS             kind/recfm/members (1 command per dataset)
+IND$FILE GET                      one per member / sequential dataset
+```
+
+`--list` stops before any transfer and reports the same detail (kind, recfm, members), so a
+picker can be built from one logon. Binary datasets (`RECFM=U`, `VB`) are recorded as skipped.
+Existing files are downloaded again only when their content differs (or with `--force`), and
+an overwritten local file is backed up under `$XDG_CACHE_HOME/mvs3270/backups/local/`.
+
+Exit codes: `0` ok, `7` some items failed (the rest were still transferred).
+
+### `status [--remote] [--select …] [--exclude …]`
+
+Compare the mirror with the manifest: `clean`, `modified`, `missing`, `new` (a local file the
+manifest does not know about, i.e. a new member in a mirrored PDS). No uploads, no logon
+unless `--remote` is given (that would be one download per dirty file to compare hashes).
+
+### `which <path>`
+
+Map a local file to its MVS name (`{id, ds, member, kind, tracked}`). This is what the
+plugin's "save means upload" hook calls instead of re-implementing the layout rules.
+Exit `3` when the path is not part of the mirror.
+
+### `put <path> [--force] [--dry-run]`
+
+Upload one mirror file, using the manifest hash as the conflict guard (exit `6` if the host
+copy changed), then update the manifest. This is the single-file form of `sync`.
+
+### `sync [--select …] [--exclude …] [--force] [--remote] [--dry-run]`
+
+Push every changed file back in **one session**. Files are uploaded through the same
+two-phase path as `write` (temp member → verify → rotate → rename), conflicts are skipped and
+counted, and the manifest is updated per successful file. Exit `7` if anything failed, `6` if
+a conflict stopped a file.
+
+Note: on a sequential dataset the two-phase trick does not apply (a PS dataset cannot be
+temperature-renamed), so `sync`/`put` upload it directly, still guarded by the hash.
+
 ### `hash <ds(member)>`
 sha256 of the host copy, plus its size. JSON: `{"name":…,"sha256":…,"bytes":…}`.
 The value matches `sha256sum` of the downloaded file, i.e. lines joined with LF **plus a trailing
@@ -311,6 +358,28 @@ screen poll with a cap. Fixed `sleep`s are the difference between 14–23 s and 
 { "name": "HERC01.PRACTICE.JCL", "recfm": "FB", "lrecl": "80",
   "blksize": "3120", "dsorg": "PO", "volser": "MVSCAT" }
 
+// export
+{ "mask": "HERC01.*.JCL", "root": "mvs", "got": 3, "same": 1, "skipped": 1, "failed": 0,
+  "manifest": "mvs/.mvs-mirror.json" }
+
+// export --list  (detail for a picker; one session, no transfers)
+{ "mask": "HERC01.*.JCL", "datasets": [
+  { "name": "HERC01.PRACTICE.JCL", "kind": "PO", "recfm": "FB",
+    "skipped": false, "members": ["HELLO", "LIST"] } ] }
+
+// status
+{ "clean": 5, "modified": 1, "missing": 0, "new": 1,
+  "files": [ { "state": "modified", "id": "HERC01.PRACTICE.JCL/HELLO" } ] }
+
+// which
+{ "id": "HERC01.PRACTICE.JCL/HELLO", "ds": "HERC01.PRACTICE.JCL",
+  "member": "HELLO", "kind": "MEM", "tracked": true }
+
+// put / sync
+{ "put": "HERC01.PRACTICE.JCL/HELLO", "from": "/p/mvs/.../HELLO", "bytes": 729,
+  "sha256": "…", "mode": "two-phase" }
+{ "pushed": 2, "failed": 0, "conflicts": 0 }
+
 // write / delete / health
 { "written": "DS(MEM)", "from": "/path", "bytes": 729 }
 { "deleted": "DS(MEM)" }
@@ -392,6 +461,12 @@ down there:
 
 Any backend that satisfies the table can back the same Neovim plugin, with the same commands and
 JSON payloads.
+
+## 7.4 Project mirror (implemented, bash)
+
+`export`, `status`, `which`, `put` and `sync` live in `lib/mirror.sh`; the PowerShell
+implementation is a straight port of the same commands (same JSON, same manifest). Bulk
+commands open one session and loop inside it — see `docs/MIRROR.md`.
 
 ## 8. Known gaps (by design, for now)
 

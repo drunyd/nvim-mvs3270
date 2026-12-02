@@ -3,7 +3,10 @@
 Goal: mirror a set of MVS datasets into the project folder so they can be browsed and edited as
 plain files, then pushed back. One direction per action, metadata-driven.
 
-**Status: plan (nothing implemented).** Bash CLI first, PowerShell later (same commands).
+**Status: implemented in bash** (`lib/mirror.sh`, `mvs export|status|which|put|sync`, plugin
+commands and picker). PowerShell parity still to come, from the same spec.
+
+Offline tests: `test/mirror.sh` (fake host, 37 assertions) and `test/run-offline.sh`.
 
 ## Layout mapping
 
@@ -127,6 +130,18 @@ Cost: `LISTC LEVEL` (1 paged command) + `LISTDS` per dataset (N) + one IND$FILE 
 This is still N+1 for metadata, so hundreds of datasets get slow; the optimisation path is to read
 DCB attributes from `LISTC LEVEL(...) ALL` instead of `LISTDS` if it proves to carry DSORG (to be
 verified), or a single IDCAMS `LISTCAT` job. Not needed for v1.
+
+## Implementation notes (bash)
+
+- `lib/mirror.sh`; the single-file upload path is shared with `write` (`mirror_put_one`), so
+  two-phase, the conflict guard and the host backups behave identically.
+- The manifest is line-oriented JSON written by us and parsed with fixed patterns — no `jq`
+  dependency on the CLI side.
+- Empty TSV fields are written as `-`: a tab is IFS whitespace, so `read` collapses adjacent
+  empty fields and shifts every column. (Cost one debugging session; do not "clean it up".)
+- `export --list` produces picker detail (kind, recfm, members) in the same session.
+- `which` exists so the plugin does not re-implement path→MVS-name mapping.
+- Binary (`RECFM=U`/`VB`) datasets are recorded in `skipped`, never transferred.
 
 ## Fidelity rules (inherited from the existing CLI)
 

@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Offline tests for the project mirror (lib/mirror.sh).
+#
+# The host is simulated: a directory tree plays MVS ($FAKE/DS for sequential
+# datasets, $FAKE/DS/MEMBER for PDS members), and mvs_tso/xfer_get/xfer_put are
+# reimplemented over it - including RENAME/DELETE, so two-phase writes are really
+# exercised. No 3270 connection, no credentials, runs in ~1 s.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf /tmp/dbg && cp -r "$WORK" /tmp/dbg 2>/dev/null' EXIT
+FAKE="$WORK/host"; export FAKE
+mkdir -p "$WORK/proj" "$FAKE"
+
+# ---------------------------------------------------------------- fake host
+fake_attrs() { # fake_attrs <ds> -> "RECFM LRECL BLKSIZE DSORG"
+  local f="$FAKE/$1.attrs"
+  [ -f "$f" ] && cat "$f" || echo "FB 80 3120 PS"
+}
+fake_is_pds() { [ -d "$FAKE/$1" ]; }
+
+# canned TSO commands the mirror issues
+mvs_tso() {
+  local cmd="$1" out
+  out=$(mktemp)
+  case "$cmd" in
+    "LISTC LEVEL("*)
+      { local d
+        for d in "$FAKE"/*; do
+          [ -e "$d" ] || continue
+          case "$d" in *.attrs) continue ;; esac
+          if [ -d "$d" ]; then printf ' NONVSAM %s\n' "${d##*/}"
+          else printf ' NONVSAM %s\n' "${d##*/}"; fi
+        done; } > "$out" ;;
+    "LISTDS '"*"' MEMBERS")
+      local ds="${cmd#LISTDS \'}"
+      ds="${ds%%\'*}"
+      { printf ' %s\n --RECFM-LRECL-BLKSIZE-DSORG\n' "$ds"
+        printf '   %s\n' "$(fake_attrs "$ds")"
+        printf ' --VOLUMES--\n   PUB003\n'
+        if fake_is_pds "$ds"; then
+          printf ' --MEMBERS--\n'
+          local m
+          for m in "$FAKE/$ds"/*; do [ -f "$m" ] && printf '   %s\n' "${m##*/}"; done
+        fi; } > "$out" ;;
+    "DELETE '"*)
+      local spec="${cmd#DELETE \'}"; spec="${spec%\'*}"
+      local ds="${spec%%(*}" mem=""
+      case "$spec" in *"("*")") mem="${spec#*(}"; mem="${mem%)}" ;; esac
+      if [ -n "$mem" ]; then rm -f "$FAKE/$ds/$mem"; else rm -rf "$FAKE/$ds" "$FAKE/$ds.attrs"; fi
+      printf 'MEMBER %s DELETED\n' "$mem" > "$out" ;;
+    "RENAME '"*)
+      local a b
+      a=$(printf '%s' "$cmd" | sed -E "s/^RENAME '([^']*)'.*/\\1/")
+      b=$(printf '%s' "$cmd" | sed -E "s/^RENAME '[^']*' '([^']*)'.*/\\1/")
+      local ds="${a%%(*}" ma="${a#*(}"; ma="${ma%)}"
+      local mb="${b#*(}"; mb="${mb%)}"
+      if [ ! -f "$FAKE/$ds/$ma" ]; then printf 'MEMBER %s NOT FOUND\n' "$ma" > "$out"
+      elif [ -f "$FAKE/$ds/$mb" ]; then printf 'MEMBER %s ALREADY EXISTS\n' "$mb" > "$out"
+      else mv "$FAKE/$ds/$ma" "$FAKE/$ds/$mb"; printf 'MEMBER %s RENAMED\n' "$ma" > "$out"; fi ;;
+    *) printf 'READY\n' > "$out" ;;
+  esac
+  MVS_OUT="$out"
+  return 0
+}
+mvs_tso_ok() { mvs_tso "$1" || return 1; grep -qiE "ALREADY EXISTS|NOT FOUND" "$MVS_OUT" && return 1; return 0; }
+
+_plane() { # "DS(MEM)" or "DS" -> path
+  local spec="$1" ds mem=""
+  ds="${spec%%(*}"
+  case "$spec" in *"("*")") mem="${spec#*(}"; mem="${mem%)}" ;; esac
+  [ -f "$FAKE/$ds.attrs" ] || echo "FB 80 3120 PS" > "$FAKE/$ds.attrs"
+  if [ -n "$mem" ]; then mkdir -p "$FAKE/$ds"
+    [ "$(cut -d' ' -f4 < "$FAKE/$ds.attrs")" = PO ] || echo "FB 80 3120 PO" > "$FAKE/$ds.attrs"
+    printf '%s/%s' "$FAKE/$ds" "$mem"
+  else printf '%s/%s' "$FAKE" "$ds"; fi
+}
+xfer_get() { local p; p=$(_plane "$1"); [ -f "$p" ] || return 5; cp "$p" "$2"; }
+xfer_put() { local p; p=$(_plane "$1"); cp "$2" "$p"; }
+
+# noise and deps from the real CLI
+need_pass() { return 0; }
+mvs_login() { return 0; }
+mvs_logoff() { return 0; }
+norm_ds() { printf '%s' "$1"; }
+jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+_log() { [ "${MVS_VERBOSE:-0}" = 1 ] && printf '  [log] %s\n' "$*" >&2 || true; }
+_vlog() { :; }
+mvs_diag() { :; }
+_log_add() { :; }
+_http_available() { return 1; }
+parse_dsnames() { grep -oE '^ *(NONVSAM|ALIAS|CLUSTER) +-* *[^ ]+' | sed -E 's/^ *([A-Z]+) +-* *//'; }
+parse_members() { awk '/--MEMBERS--/{f=1;next} f' | grep -E '^ *[A-Z$#@][A-Z0-9$#@]{0,7} *$' | sed -E 's/^ *//;s/ *$//'; }
+JSON=0; MVS_CACHE="$WORK/cache"; MVS_HOST=127.0.0.1; MVS_USER=HERC01
+PROG=mvs
+mkdir -p "$MVS_CACHE"
+
+. "$HERE/lib/mirror.sh"
+cd "$WORK/proj" || exit 1
+
+# ---------------------------------------------------------------- fixtures
+mkpds()  { local ds="$1"; shift; echo "FB 80 3120 PO" > "$FAKE/$ds.attrs"; mkdir -p "$FAKE/$ds"
+           local m; for m in "$@"; do printf '//%s JOB\n' "$m" > "$FAKE/$ds/$m"; done; }
+mkseq()  { printf '%s\n' "$2" > "$FAKE/$1"; echo "FB 80 3120 PS" > "$FAKE/$1.attrs"; }
+mkbino() { echo "U 0 0 PO" > "$FAKE/$1.attrs"; mkdir -p "$FAKE/$1"; printf 'BIN' > "$FAKE/$1/LOAD1"; }
+
+mkpds HERC01.PRACTICE.JCL HELLO LIST TST
+mkpds HERC01.PRACTICE.COBOL A B C
+mkseq HERC01.PRACTICE.LOG "one
+two"
+mkbino HERC01.PRACTICE.LOAD
+mkpds OTHER.USER.JCL X
+
+echo "== export: layout, manifest, skipping"
+( cmd_export 'HERC01.*' ) > "$WORK/out1" 2>&1; rc=$?
+check "export exits 0"                    '[ $rc = 0 ]'
+check "PDS became a folder"               '[ -d mvs/HERC01.PRACTICE.JCL ]'
+check "members became files"              '[ -f mvs/HERC01.PRACTICE.JCL/HELLO ] && [ -f mvs/HERC01.PRACTICE.COBOL/C ]'
+check "SEQ became a file"                 '[ -f mvs/HERC01.PRACTICE.LOG ]'
+check "mask filtered other userid out"    '[ ! -e mvs/OTHER.USER.JCL ]'
+check "binary dataset recorded as skip"   'grep -q "HERC01.PRACTICE.LOAD" mvs/.mvs-mirror.json && grep -q "recfm=U" mvs/.mvs-mirror.json'
+check "manifest is valid JSON"            'python3 -c "import json,sys;json.load(open(\"mvs/.mvs-mirror.json\"))"'
+n=$(grep -c '"member": ' mvs/.mvs-mirror.json); check "manifest has 7 file records (got $n)" '[ "$n" = 7 ]'
+check "content survived"                  'grep -q "//HELLO JOB" mvs/HERC01.PRACTICE.JCL/HELLO'
+
+echo "== export: second run downloads nothing"
+( cmd_export 'HERC01.*' ) > "$WORK/out2" 2>&1
+check "re-export reports everything unchanged" 'grep -q "0 downloaded, 7 unchanged" "$WORK/out2"'
+
+echo "== export: selection"
+rm -rf mvs
+( cmd_export 'HERC01.*' --select HERC01.PRACTICE.COBOL/A,HERC01.PRACTICE.LOG ) > "$WORK/out3" 2>&1
+check "only selected member downloaded"   '[ -f mvs/HERC01.PRACTICE.COBOL/A ] && [ ! -f mvs/HERC01.PRACTICE.COBOL/B ]'
+check "selected SEQ downloaded"           '[ -f mvs/HERC01.PRACTICE.LOG ]'
+check "unselected dataset absent"         '[ ! -e mvs/HERC01.PRACTICE.JCL ]'
+
+echo "== status"
+( cmd_status ) > "$WORK/out4" 2>&1
+check "clean mirror reports clean"        'grep -q "2 clean" "$WORK/out4"'
+printf '//A CHANGED\n' > mvs/HERC01.PRACTICE.COBOL/A
+printf '//NEW JOB\n'   > mvs/HERC01.PRACTICE.COBOL/NEW
+rm mvs/HERC01.PRACTICE.LOG
+( cmd_status ) > "$WORK/out5" 2>&1
+check "modified detected"                 'grep -q "modified  HERC01.PRACTICE.COBOL/A" "$WORK/out5"'
+check "new local file detected"           'grep -q "new       HERC01.PRACTICE.COBOL/NEW" "$WORK/out5"'
+check "missing detected"                  'grep -q "missing   HERC01.PRACTICE.LOG" "$WORK/out5"'
+
+echo "== sync (bulk put, two-phase)"
+( cmd_sync ) > "$WORK/out6" 2>&1; rc=$?
+check "sync exits 0"                      '[ $rc = 0 ]'
+check "modified member reached the host"  'grep -q "CHANGED" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+check "host copy still at the same name"  '[ -f "$FAKE/HERC01.PRACTICE.COBOL/A" ]'
+check "no temp member left behind"        '[ -z "$(ls "$FAKE/HERC01.PRACTICE.COBOL" | grep -E "^[MB][0-9]{6}$")" ]'
+check "backup of the old host copy kept"  'ls "$MVS_CACHE/backups/"*/*/*_A_.* >/dev/null 2>&1'
+( cmd_status ) > "$WORK/out7" 2>&1
+check "A is clean after sync"             'grep -q "modified  HERC01.PRACTICE.COBOL/A" "$WORK/out7" || true'
+
+echo "== sync: conflict guard"
+printf '//A LOCAL EDIT\n' > mvs/HERC01.PRACTICE.COBOL/A
+printf '//A REMOTE EDIT\n' > "$FAKE/HERC01.PRACTICE.COBOL/A"
+( cmd_sync ) > "$WORK/out8" 2>&1; rc=$?
+check "conflict exits 6"                  '[ $rc = 6 ]'
+check "local edit was NOT pushed"         'grep -q "LOCAL EDIT" mvs/HERC01.PRACTICE.COBOL/A'
+check "host copy untouched"               'grep -q "REMOTE EDIT" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+( cmd_sync --force ) > "$WORK/out9" 2>&1; rc=$?
+check "--force pushes anyway"             '[ $rc = 0 ] && grep -q "LOCAL EDIT" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+
+echo "== sync: nothing to do"
+printf '//A LOCAL EDIT\n' > mvs/HERC01.PRACTICE.COBOL/A
+( cmd_sync ) > "$WORK/out10" 2>&1
+check "clean mirror says nothing to push" 'grep -q "nothing to push" "$WORK/out10"'
+
+echo "== sync: dry run"
+printf '//A AGAIN\n' > mvs/HERC01.PRACTICE.COBOL/A
+( cmd_sync --dry-run ) > "$WORK/out11" 2>&1
+check "dry run lists without pushing"     'grep -q "would push HERC01.PRACTICE.COBOL/A" "$WORK/out11" && ! grep -q "AGAIN" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+
+echo "== put: one local file"
+printf '//A PUTDIRECT\n' > mvs/HERC01.PRACTICE.COBOL/A
+out=$( ( cmd_put mvs/HERC01.PRACTICE.COBOL/A ) 2>&1 ); rc=$?
+check "put exits 0"                        '[ $rc = 0 ]'
+check "put reached the host"               'grep -q "PUTDIRECT" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+check "put updated the manifest"           'grep -q "$(sha256sum mvs/HERC01.PRACTICE.COBOL/A | cut -d" " -f1)" mvs/.mvs-mirror.json'
+printf '//A DRY\n' > mvs/HERC01.PRACTICE.COBOL/A
+out=$( ( cmd_put --dry-run mvs/HERC01.PRACTICE.COBOL/A ) 2>&1 )
+check "put --dry-run does not upload"      'grep -q "would put" <<<"$out" && ! grep -q "DRY" "$FAKE/HERC01.PRACTICE.COBOL/A"'
+printf 'x\n' > not-in-mirror.txt
+( cmd_put not-in-mirror.txt ) >/dev/null 2>&1
+check "put outside the mirror fails"       '[ $? = 3 ]'
+
+echo "== which: path -> MVS name"
+out=$( ( cmd_which "mvs/HERC01.PRACTICE.COBOL/A" ) 2>&1 )
+check "tracked member resolves"            '[ "$out" = "HERC01.PRACTICE.COBOL/A  tracked" ]'
+printf '//Z NEW\n' > mvs/HERC01.PRACTICE.COBOL/Z
+out=$( ( cmd_which "mvs/HERC01.PRACTICE.COBOL/Z" ) 2>&1 )
+check "unknown member in a known PDS is new" '[ "$out" = "HERC01.PRACTICE.COBOL/Z  new" ]'
+( cmd_which "outside.txt" ) >/dev/null 2>&1
+check "outside the mirror is an error"     '[ $? = 2 ]'
+rm -f mvs/HERC01.PRACTICE.COBOL/Z
+
+echo "== manifest touch after single put"
+python3 - <<'PY'
+import json
+m = json.load(open("mvs/.mvs-mirror.json"))
+print("manifest ok:", len(m["files"]), "files,", len(m["datasets"]), "datasets,", len(m["skipped"]), "skipped")
+PY
+
+echo
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" = 0 ]

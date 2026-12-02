@@ -53,6 +53,10 @@ use :MvsWrite! to force, :MvsDiff to inspect.
 
 COMMANDS                                                   *mvs3270-commands*
 
+:MvsExport [mask]      mirror datasets into the project folder; picker, all preselected
+:MvsStatus             which mirrored files are modified/new/missing
+:MvsSync               push changed files back (picker; :MvsSync! forces conflicts)
+:MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsList [prefix]      dataset -> member pickers, opens the member
 :MvsEdit DS(MEMBER)    open a member in a buffer (mvs://DS(MEMBER))
 :MvsWrite              upload the current member buffer (:w does the same)
@@ -68,5 +72,22 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsReload             re-read .mvs3270
 
 The password is asked for once per Neovim session and kept in memory.
+
+PROJECT MIRROR                                              *mvs3270-mirror*
+
+`:MvsExport HERC01.*.JCL` writes the matching datasets into the project folder:
+a PDS becomes a directory named with its full dotted name (members are files),
+a sequential dataset becomes a file. `.mvs-mirror.json` in that folder records
+the sha256 and DCB attributes of every file; it is regenerable and should not
+be committed.
+
+Saving a file inside the mirror with `:w` uploads it again (conflict-guarded;
+set `mirror_autosave = false` to require :MvsPut). `:MvsSync` pushes every
+changed file in one session.
+
+Keys:                                    *mvs3270-mirror-keys*
+    mirror_root         = mvs      folder that holds the mirror
+    mirror_autosave     = true     :w pushes the file back
+    mirror_check_remote = false    also compare hashes with the host
 
  vim:tw=78:ts=8:noet:ft=help:norl:

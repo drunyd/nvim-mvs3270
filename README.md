@@ -163,6 +163,33 @@ attach_port = 4000
 
 Attach mode is also simply fast: `list` ≈ 0.8 s, `read` ≈ 0.6 s, because there is no logon at all.
 
+## Project mirror (bulk get / bulk put)
+
+Instead of opening one member at a time you can mirror a whole set of datasets into the
+project folder:
+
+```
+mvs export 'HERC01.*.JCL'      # PDS -> folder, members -> files, SEQ -> file
+mvs status                     # modified / new / missing / clean
+mvs sync                       # push everything that changed, one session
+mvs put mvs/HERC01.PRACTICE.JCL/HELLO   # push one file
+```
+
+The layout is plain files, so everything works with normal tools (`grep -r`, `git diff`):
+
+```
+mvs/
+  .mvs-mirror.json          # hashes + DCB attributes (gitignored, regenerable)
+  HERC01.PRACTICE.JCL/      # a PDS
+    HELLO
+    LIST
+  HERC01.PRACTICE.LOG       # a sequential dataset
+```
+
+In Neovim: `:MvsExport` (pick datasets/members, everything preselected), `:MvsStatus`,
+`:MvsSync` (pick which changed files to push), `:MvsPut`. Saving a file inside the mirror
+with `:w` pushes it back automatically (`mirror_autosave`, default on).
+
 ## Commands
 
 | Command | Does |

@@ -84,3 +84,24 @@ vim.api.nvim_create_user_command("MvsConsole", function(opts)
     m().notify((out or ""):gsub("%s+$", ""))
   end)
 end, { nargs = 1, desc = "MVS console command via the Hercules HTTP console" })
+
+vim.api.nvim_create_user_command("MvsExport", function(opts)
+  ensure_setup().export_flow(opts.args)
+end, { nargs = "?", desc = "Pick datasets/members under a mask and download them to the mirror" })
+
+vim.api.nvim_create_user_command("MvsStatus", function()
+  ensure_setup().status_flow({})
+end, { desc = "Show which mirrored files are modified/new/missing" })
+
+vim.api.nvim_create_user_command("MvsSync", function(opts)
+  ensure_setup().sync_flow({ force = opts.bang })
+end, { bang = true, desc = "Pick changed files and push them back (:MvsSync! forces conflicts)" })
+
+vim.api.nvim_create_user_command("MvsPut", function(opts)
+  local path = opts.args ~= "" and opts.args or vim.api.nvim_buf_get_name(0)
+  if path == "" then
+    return m().notify("no file in this buffer - give a path: :MvsPut <file>", vim.log.levels.ERROR)
+  end
+  ensure_setup().put_file(vim.fs.normalize(vim.fn.fnamemodify(path, ":p")), { force = opts.bang })
+end, { nargs = "?", bang = true, complete = "file",
+       desc = "Push one mirrored file back to MVS (:MvsPut! ignores a conflict)" })
