@@ -342,7 +342,8 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
     if ($listOnly -and $script:Json) { Write-StdoutRaw ('{{"mask":"{0}","datasets":[' -f $mask) }
 
     foreach ($n in $names) {
-        if (-not (Test-Selected $n '')) { continue }
+        # NB: do not skip on Test-Selected here - --select may name only members of this
+        # dataset, and the list of members is not known before LISTDS.
         if (Test-MirrorIgnored $n '') { Write-Verbose2 ("skip {0} (forgotten)" -f $n); continue }
 
         $details = $null
@@ -359,6 +360,7 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                 if (Test-MirrorIgnored $n $mem) { continue }
                 $sel += $mem
             }
+            if (-not (Test-Selected $n '') -and $sel.Count -eq 0) { continue }
             if ($script:Json) {
                 if (-not $firstJson) { Write-StdoutRaw ',' }
                 $firstJson = $false
@@ -517,10 +519,15 @@ function Invoke-MirrorStatus([bool]$remoteCheck) {
     if ($remoteCheck) { Write-Verbose2 'remote hash comparison is not implemented yet - local state only' }
 
     if ($script:Json) {
+        # build the JSON by hand: ConvertTo-Json cannot append an array to an object, and
+        # the plugin needs "files" (an empty list made :MvsSync report "nothing to push")
         $items = @()
-        foreach ($r in $rows) { $items += ('{{"state":"{0}","id":"{1}"}}' -f $r.State, $r.Id) }
-        Write-Output (ConvertTo-JsonCompact ([ordered]@{ clean = $clean; modified = $modified
-            missing = $missing; new = $new }) -replace '}$', (',"files":[' + ($items -join ',') + ']}'))
+        foreach ($r in $rows) {
+            $items += ('{{"state":"{0}","id":"{1}"}}' -f $r.State, (ConvertTo-JsonEscape $r.Id))
+        }
+        $json = ('{{"clean":{0},"modified":{1},"missing":{2},"new":{3},"files":[{4}]}}' -f `
+            $clean, $modified, $missing, $new, ($items -join ','))
+        Write-Output $json
     } else {
         foreach ($r in $rows) { Write-Output ('{0,-9} {1}' -f $r.State, $r.Id) }
         Write-Output ('{0} clean, {1} modified, {2} missing, {3} new' -f $clean, $modified, $missing, $new)

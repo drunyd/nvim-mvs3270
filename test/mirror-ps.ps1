@@ -142,6 +142,16 @@ Check 'manifest lists the forgotten list' ($manifest -match '"ignored"')
 $files = ([regex]::Matches($manifest, '"member": ')).Count
 Check ("manifest has 5 file records (got $files)") ($files -eq 5)
 
+Write-Output '== export --select (member ids only, as the plugin sends them)'
+Remove-Item -Recurse -Force (Join-Path $proj 'mvs')
+Invoke-Export 'HERC01.*' 'HERC01.PRACTICE.JCL/LIST,HERC01.TEST.COBOL/MAIN' '' '' $false $false
+Check 'selected members downloaded' ((Test-Path (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/LIST')) -and
+                                     (Test-Path (Join-Path $proj 'mvs/HERC01.TEST.COBOL/MAIN')))
+Check 'unselected member skipped'   (-not (Test-Path (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/FIRST')))
+Check 'selected dataset is in the manifest' ((Get-Content (Join-Path $proj 'mvs/.mvs-mirror.json') -Raw) -match '"name": "HERC01.PRACTICE.JCL"')
+# back to the full mirror for the checks below
+Invoke-Export 'HERC01.*' '' '' '' $false $false
+
 Write-Output '== status'
 $st = Read-MirrorManifest
 Check 'nothing dirty after export' ($st.Files.Count -eq 5)
@@ -152,6 +162,12 @@ $out = (Invoke-MirrorStatus $false) -join "`n"
 Check 'modified detected'  ($out -match 'modified\s+HERC01.PRACTICE.JCL/FIRST')
 Check 'new detected'       ($out -match 'new\s+HERC01.PRACTICE.JCL/NEW')
 Check 'missing detected'   ($out -match 'missing\s+HERC01.LOG')
+
+$jsonText = ''
+$script:Json = $true
+$jsonText = (Invoke-MirrorStatus $false) -join "`n"
+$script:Json = $false
+Check 'status --json carries the file list' ($jsonText -match '"files":\[' -and $jsonText -match '"id":"HERC01.PRACTICE.JCL/FIRST"')
 
 Write-Output '== sync (two-phase)'
 Invoke-MirrorSync '' '' $false $false
