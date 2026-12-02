@@ -18,6 +18,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `m0/` | protocol research, measured timings, captured panels | Linux |
 | `docs/CLI.md` | interface spec for any implementation | written |
 | `docs/WINDOWS.md` | Windows setup + first-run checklist | written |
+| `docs/MIRROR.md` | project-mirror plan (bulk get/save-back, manifest) | **plan only** |
 | `docs/INVENTORY.md` | this file | — |
 
 ## Feature status
