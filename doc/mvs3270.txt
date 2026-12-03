@@ -58,8 +58,6 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsSync               push changed files back (picker; :MvsSync! forces conflicts)
 :MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsForget [file|id]   drop it from the mirror (local only; MVS is not touched)
-:MvsClone SRC DST      copy a mirrored dataset to a new qualifier: allocate DST like
-                       SRC, register it, pick members, push them
 :MvsList [prefix]      dataset -> member pickers, opens the member
 :MvsEdit DS(MEMBER)    open a member in a buffer (mvs://DS(MEMBER))
 :MvsWrite              upload the current member buffer (:w does the same)

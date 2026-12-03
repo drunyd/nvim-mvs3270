@@ -29,8 +29,6 @@ added without touching the plugin (`docs/CLI.md` §7).
 - `:MvsStatus` — which local files are modified / new / missing.
 - `:MvsSync` — pick the changed files and push them back **in one session**; `:MvsPut` pushes just
   the current file. Saving a mirrored file with `:w` pushes it automatically.
-- `:MvsClone SRC DST` — back up a dataset: allocate the target with the source's DCB, register it,
-  pick which members to copy, push them. One command, one logon.
 - `grep -r`, `git diff`, `rg`, LSP, formatters — everything works, because they are ordinary files.
 
 **General**
@@ -79,7 +77,7 @@ return {
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsClone",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget",
       "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
@@ -97,7 +95,6 @@ return {
       { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
       { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
-      { "<leader>mC", "<cmd>MvsClone<cr>",   desc = "Copy a dataset to a new qualifier" },
       { "<leader>mX", "<cmd>MvsDelete<cr>",  desc = "Delete a member" },
       { "<leader>mO", "<cmd>MvsConsole<cr>", desc = "MVS console command" },
       { "<leader>mr", "<cmd>MvsReload<cr>",  desc = "Reload .mvs3270" },
@@ -114,7 +111,7 @@ return {
 
 > **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
 > `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
-> logon route; `^0.7` has no `:MvsClone`/`alloc`. Use `^0.8` (or drop `version`).
+> logon route; `^0.7` has no `alloc`. Use `^0.8` (or drop `version`).
 
 Developing locally, point lazy at the checkout instead:
 
@@ -154,13 +151,6 @@ Or work on whole datasets as files:
 :w                          " pushes that file back (two-phase, conflict-guarded)
 :MvsStatus                  " what changed locally
 :MvsSync                    " push the selected changed files in one session
-```
-
-And copying a dataset (backup, promtion to another qualifier):
-
-```
-:MvsClone HERC01.PRACTICE.JCL HERC01.PRACTICE.JCL.BACKUP
-                            " allocate like the source -> register -> pick members -> push
 ```
 
 ## Project configuration — `.mvs3270`
@@ -373,44 +363,26 @@ require("mvs3270").setup({
 Because the filetype is what your syntax file keys on, no per-file modelines are needed — and
 modelines would be uploaded back to MVS, which is exactly what you don't want.
 
-### Copying a dataset in Neovim: `:MvsClone`
-
-```
-:MvsClone HERC01.PRACTICE.JCL HERC01.PRACTICE.JCL.BACKUP
-```
-
-One command does the backup workflow:
-
-1. `ALLOCATE … NEW CATALOG` for the new dataset, DCB copied from the source (`mvs alloc --like`);
-   if the target already exists it is reused instead,
-2. registers it in the mirror (`export`), which creates `mvs/HERC01.PRACTICE.JCL.BACKUP/`,
-3. a picker with the mirrored members of the source, all preselected — deselect what you do
-   not want in the copy, `<CR>` confirms,
-4. copies them locally and pushes them with a normal `sync`: one session, two-phase per
-   member, conflict-guarded, manifest updated.
-
-Nothing reaches MVS before step 4, and step 4 is the same code path as `:MvsSync`, so the
-console shows one logon per batch and the usual `IEF125I`/`IEF126I` pair. Afterwards
-`:MvsStatus` should report the new members as clean.
-
-### Copying a dataset from the shell: "take this PDS, make BACKUP out of it"
+### Creating a dataset (before `put`/`sync` can write into it)
 
 `put`/`sync` only write into datasets that already exist, so a new one has to be catalogued
-first (the only path that works through RAKF here is a TSO `ALLOCATE`; a `IEFBR14` job is
-rejected):
+first. The only path that works through RAKF here is a TSO `ALLOCATE` (a `IEFBR14` job is
+rejected). Once it exists, `export` registers it in the mirror and you can put files into it:
 
 ```sh
-mvs alloc HERC01.PRACTICE.JCL.BACKUP --like HERC01.PRACTICE.JCL   # copy the DCB
-mvs export HERC01.PRACTICE.JCL.BACKUP      # registers the empty PDS -> mvs/HERC01.PRACTICE.JCL.BACKUP/
-cp mvs/HERC01.PRACTICE.JCL/* mvs/HERC01.PRACTICE.JCL.BACKUP/      # pick the members you want
-mvs status                                 # they show up as "new"
-mvs sync                                   # one session, two-phase per member
+mvs alloc HERC01.NEW.PDS --like HERC01.PRACTICE.JCL    # DCB copied from an existing dataset
+mvs export HERC01.NEW.PDS        # registers the empty PDS -> mvs/HERC01.NEW.PDS/
+cp some/local/file.jcl mvs/HERC01.NEW.PDS/ONE           # add what you want in it
+mvs status                       # shows up as "new"
+mvs sync                         # one session, two-phase per member
 ```
 
 `mvs alloc` options: `--like DS` (RECFM/LRECL/BLKSIZE from an existing dataset), `--recfm`,
 `--lrecl`, `--blksize`, `--dir`, `--space`, `--unit`, `--dry-run` (prints the `ALLOCATE` it
-would issue). Owner and catalog come from the userid, so the name has to start with an HLQ
-that userid is allowed to create.
+would issue, needs no host). Owner and catalog come from the userid, so the name has to start
+with an HLQ that userid is allowed to create. Creating a dataset is deliberately **not** a
+plugin command — and importing a whole tree of local files into new datasets is still the open
+TODO ([`docs/TODO.md`](docs/TODO.md) item 1).
 
 ### Changing your mind: `:MvsForget`
 
@@ -474,11 +446,11 @@ these need `--config`. Exit code `7` means "bulk operation finished with some fa
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
-| `:MvsClone SRC DST` | back up / copy a dataset: allocate DST like SRC, register it, pick members, push |
 
-`:MvsClone` is the only plugin command that creates something on MVS; it uses `mvs alloc`
-underneath (TSO `ALLOCATE … NEW CATALOG`). For a bare dataset without copying anything, use the
-shell: `mvs alloc HERC01.NEW.PDS --like HERC01.PRACTICE.JCL`.
+Creating a dataset is deliberately **not** a plugin command: `mvs alloc HERC01.NEW.PDS --like
+HERC01.PRACTICE.JCL` catalogues it (TSO `ALLOCATE … NEW CATALOG`) and then `mvs export` registers
+it in the mirror. Importing a tree of local files into new datasets is the open TODO
+(`docs/TODO.md` item 1).
 | `:MvsConfig` | effective configuration, mirror root and its source |
 | `:MvsReload` | re-read `.mvs3270` |
 | `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
@@ -499,7 +471,6 @@ vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local sta
 vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
-vim.keymap.set("n", "<leader>mC", "<cmd>MvsClone<cr>",  { desc = "MVS: copy a dataset" })
 vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
 vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
 vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })
@@ -509,7 +480,7 @@ vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connect
 vim.keymap.set("n", "<leader>mc", "<cmd>MvsConfig<cr>",   { desc = "MVS: config" })
 ```
 
-Inside a picker (`:MvsExport`, `:MvsSync`, `:MvsClone`):
+Inside a picker (`:MvsExport`, `:MvsSync`):
 
 | key | does |
 |---|---|

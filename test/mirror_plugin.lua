@@ -133,29 +133,13 @@ vim.cmd("write")
 vim.wait(1500, function() return false end, 100)
 print(("outside ignored   : %s"):format(tostring(#vim.fn.readfile(calls) == 0)))
 
--- :MvsClone: alloc (skipped when the target exists) -> register -> copy -> sync
+-- M.alloc is still API (the import flow will use it): the flags must reach the CLI
 reset_calls()
-local cloned = nil
-mvs.clone_flow("HERC01.PRACTICE.JCL", "HERC01.PRACTICE.JCL.BACKUP", function(res) cloned = res end)
-vim.defer_fn(function()
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "x", false)
-end, 2500)
-vim.wait(60000, function() return cloned ~= nil end, 200)
-print("clone result    :", cloned and ("pushed=" .. tostring(cloned.pushed)) or "nil")
-local callsMade = last_calls()
-print(("alloc skipped   : %s"):format(tostring(callsMade:find("alloc", 1, true) == nil)))
-print(("sync selection  : %s"):format(tostring(callsMade:find("--select HERC01.PRACTICE.JCL.BACKUP/HELLO", 1, true) ~= nil)))
-print(("member copied   : %s"):format(tostring(vim.fn.filereadable(mvs.mirror_dir() .. "/HERC01.PRACTICE.JCL.BACKUP/HELLO") == 1)))
-
--- and a target that does not exist must be allocated first
-reset_calls()
-local cloned2 = nil
-mvs.clone_flow("HERC01.PRACTICE.JCL", "HERC01.NEW.BACKUP", function(res) cloned2 = res end)
-vim.defer_fn(function()
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "x", false)
-end, 2500)
-vim.wait(60000, function() return cloned2 ~= nil end, 200)
-print(("alloc called    : %s"):format(tostring(last_calls():find("alloc", 1, true) ~= nil)))
+local allocRes = nil
+mvs.alloc("HERC01.NEW.PDS", { like = "HERC01.PRACTICE.JCL" }, function(res) allocRes = res end)
+vim.wait(15000, function() return allocRes ~= nil end, 100)
+print(("alloc result    : %s"):format(allocRes and allocRes.allocated or "nil"))
+print(("alloc --like    : %s"):format(tostring(last_calls():find("--like HERC01.PRACTICE.JCL", 1, true) ~= nil)))
 
 -- logon_route must reach the CLI as an environment variable (string or list)
 reset_calls()

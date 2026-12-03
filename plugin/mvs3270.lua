@@ -113,11 +113,3 @@ vim.api.nvim_create_user_command("MvsForget", function(opts)
   ensure_setup().forget_flow(opts.args)
 end, { nargs = "?", complete = "file",
        desc = "Drop a file/dataset from the mirror (local only, not deleted on MVS)" })
-
-vim.api.nvim_create_user_command("MvsClone", function(opts)
-  local a = vim.split(opts.args, "%s+", { trim = true })
-  if #a < 2 then
-    return m().notify("usage: :MvsClone <source-ds> <new-ds>", vim.log.levels.ERROR)
-  end
-  ensure_setup().clone_flow(a[1], a[2])
-end, { nargs = "+", desc = "Copy a mirrored dataset to a new qualifier and push it" })

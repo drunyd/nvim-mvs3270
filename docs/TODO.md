@@ -15,14 +15,11 @@ TSO `ALLOC` creates a dataset, but only the first allocation; the current code n
 `ALLOC`, and JCL `IEFBR14` jobs are blocked by RAKF on TK4-/TK5 (proven earlier for
 `:MvsSubmit`), so the TSO `ALLOCATE` path is the one to explore.
 
-**Done for the common case (v0.8.0):** `:MvsClone SRC DST` in Neovim, `mvs alloc` in both
-CLIs. What remains open is the *bulk* case below (importing an arbitrary tree of files that
-does not come from an existing dataset).
-
-**Partially done (v0.7.3):** `mvs alloc <ds> [--like DS] [--dry-run]` catalogues a dataset
-with a TSO `ALLOCATE`, which was the missing half - the other half (writing a whole tree of
-local files into it) is the recipe in the README: `alloc`, `export` the empty dataset to
-register it, copy files in, `sync`.
+**Where it stands:** `mvs alloc <ds> [--like DS] [--dry-run]` exists in both CLIs (v0.7.3) and
+catalogues a dataset with a TSO `ALLOCATE`, which is the piece `put`/`sync` cannot do. A
+`:MvsClone` command was tried in v0.8.0 and **removed** again (v0.8.3): copying one PDS to
+another qualifier is the narrow case, and the real job is importing a tree of local files -
+that needs its own design, not a clone shortcut.
 
 **Shape to decide (still open):**
 
