@@ -31,6 +31,13 @@ added without touching the plugin (`docs/CLI.md` §7).
   the current file. Saving a mirrored file with `:w` pushes it automatically.
 - `grep -r`, `git diff`, `rg`, LSP, formatters — everything works, because they are ordinary files.
 
+**Files from the laptop → MVS**
+
+- `mvs stage` / `mvs upload` — drop the files you received into a folder named like the dataset and
+  push them; the datasets are created for you (TSO `ALLOCATE`, or a JCL job where TSO refuses the
+  DCB). Member names are uppercased, dataset names are taken literally. See
+  [Importing local files](#importing-local-files).
+
 **General**
 
 - Per-folder `.mvs3270` config: which machine, which userid, which password, which mask.
@@ -59,7 +66,7 @@ Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
 ```lua
 {
   "drunyd/nvim-mvs3270",
-  version = "^0.8",              -- latest tag series; omit it to follow `main`
+  version = "^0.9",              -- latest tag series; omit it to follow `main`
   main = "mvs3270",              -- -> require("mvs3270").setup(opts)
   opts = {},
 }
@@ -72,7 +79,7 @@ first use, keymaps included):
 return {
   {
     "drunyd/nvim-mvs3270",
-    version = "^0.8",            -- 0.8.x = clone/alloc, PowerShell parity, TK5/ISPF
+    version = "^0.9",            -- 0.9.x = local-file import (stage/upload), alloc, PS parity
     main = "mvs3270",
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
@@ -109,9 +116,20 @@ return {
 }
 ```
 
+Importing files you received is a shell job for now — there is no command to stub for it:
+
+```sh
+mvs stage      # plan: every local file, its target, which datasets would be created
+mvs upload     # create + push in one session
+```
+
+A **planned** panel (`:MvsUpload`, a view over `mvs stage` — not implemented yet); when it lands it gets a command, a
+`cmd` entry and a keymap here.
+
 > **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
 > `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
-> logon route; `^0.7` has no `alloc`. Use `^0.8` (or drop `version`).
+> logon route; `^0.7` has no `alloc`; `^0.8` has no local-file import (`mvs stage` /
+> `mvs upload`) and no JCL dataset creation. Use `^0.9` (or drop `version`).
 
 Developing locally, point lazy at the checkout instead:
 
@@ -151,6 +169,15 @@ Or work on whole datasets as files:
 :w                          " pushes that file back (two-phase, conflict-guarded)
 :MvsStatus                  " what changed locally
 :MvsSync                    " push the selected changed files in one session
+```
+
+And pushing files you received on the laptop (shell):
+
+```
+mkdir mvs\HERC01.NEW.JCL           " folder name = dataset name (taken literally)
+copy hello.jcl mvs\HERC01.NEW.JCL\ " file name = member (uppercased; .jcl dropped -> HELLO)
+mvs stage                          " the plan: what goes where, which datasets get created
+mvs upload                         " create + push in one session
 ```
 
 ## Project configuration — `.mvs3270`
@@ -426,6 +453,66 @@ mvs forget HERC01.TEST.CNTL               # remove locally, skip on later export
 The CLI finds `.mvs3270` by walking up from the working directory, so inside a project folder none of
 these need `--config`. Exit code `7` means "bulk operation finished with some failures".
 
+## Importing local files
+
+Files arrive on the laptop (install material, JCL, source) and have to end up as datasets on MVS.
+The rule is the mirror's rule, so there is only one folder:
+
+```
+mvs/                                mirror_root, the only content folder
+  HERC01.NEW.JCL/                   directory name = dataset (must already be legal MVS)
+    hello.jcl                       file name = member (uppercased, extension dropped if needed)
+    second
+  HERC01.LOAD.CNTL                  a root file whose name is a dataset = sequential dataset
+  notes.txt                         not a dataset name -> "unmapped", never uploaded
+  .mvs-hold                         paths parked for now (one per line)
+  .mvs-map                          explicit targets and DCB overrides
+```
+
+```sh
+mvs stage                       # the plan, no uploads
+mvs stage --json | jq           # same, machine readable
+mvs upload --dry-run            # what would be created and sent
+mvs upload                      # one session: datasets first, then two-phase put per member
+mvs upload --select HERC01.NEW.JCL/SECOND
+```
+
+What `stage` shows:
+
+```
+[x] HERC01.NEW.JCL/hello.jcl   HERC01.NEW.JCL(HELLO)   -> create FB 80 3120 DIR 10 TRACKS(5,5) (renamed from hello.jcl)
+[x] HERC01.NEW.JCL/second      HERC01.NEW.JCL(SECOND)  -> create FB 80 3120 DIR 10 TRACKS(5,5)
+[=] HERC01.PRACTICE.JCL/FIRST  HERC01.PRACTICE.JCL(FIRST)  synced
+[?] notes.txt                  notes.txt               unmapped (suggested: NOTES)  [file name is not a valid dataset name]
+    2 to upload (1 dataset(s) to create), 0 held, 1 synced, 1 blocked
+```
+
+Rules, short:
+
+| | |
+|---|---|
+| dataset | the directory name, **taken literally** — never guessed, never built from an HLQ. A directory that is not a legal dataset name is `unmapped` (its files are listed individually so you can map them) |
+| member | the file name uppercased; if that is still illegal, the extension is dropped (`hello.jcl` → `HELLO`). The file is renamed on upload so the folder stays canonical |
+| sequential | a file in the mirror root whose name is a dataset name (`HERC01.LOAD.CNTL`) |
+| collisions | two files resolving to the same member are both held and reported, nothing is chosen for you |
+| binary | `RECFM=U`/`VB` and any file with NULs is refused |
+| parking | `.mvs-hold`: one path per line, or a bare dataset name to park the whole PDS |
+| overrides | `.mvs-map`: `path = TARGET(MEMBER)` and `dcb DATASET = FB 80 3120 DIR 10 TRACKS(5,5)` |
+| DCB | by last qualifier: `JCL`/`CNTL` → `FB 80 3120`, `COBOL`/`ASM`/`PLI`/`REXX` → `FB 80 27920`, else `FB 80 8000`; sequential `FB 80 8000` |
+| existing dataset | its own DCB is used (with a warning if it differs) |
+| existing member | overwritten through the normal two-phase path, host version backed up |
+
+Datasets are created with a TSO `ALLOCATE` when that fits and the host accepts the DCB keywords,
+otherwise with a `IEFBR14` job (which needs `VOL=REF`, because a batch job has no default volume).
+A `VOL=REF` is also how the new dataset lands on the volume you expect. The JCL is submitted from a
+carrier PDS (`MVS_ALLOC_CARRIER`, else the first PDS of the mirror, else `<user>.PRACTICE.JCL`).
+
+After a successful upload the files are ordinary mirror files: `:w`, `:MvsSync`, `:MvsStatus`,
+`:MvsDiff`, `:MvsForget` all apply.
+
+Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md). A panel over `mvs stage`
+(**planned**, not implemented) is the next step; today the plan is the command itself.
+
 ## Commands
 
 | Command | Does |
@@ -563,7 +650,11 @@ bin/mvs status [--remote] | sync [--select …] [--exclude …] [--force] [--dry
 bin/mvs put <path> [--force] | which <path>
 bin/mvs forget <id|path>... [--keep-local] [--no-ignore] [--dry-run]
 
-bin/mvs alloc DS [--like DS] [--recfm …] [--lrecl …] [--dir …] [--dry-run]
+bin/mvs alloc DS [--like DS] [--recfm …] [--lrecl …] [--dir …] [--ps] [--dry-run]
+
+# local files -> MVS (docs/IMPORT.md)
+bin/mvs stage  [--to DIR] [--select …] [--exclude …] [--json]
+bin/mvs upload [--to DIR] [--select …] [--exclude …] [--dry-run] [--force]
 bin/mvs recover | --json on every command | --config FILE (else .mvs3270 is found upward)
 ```
 
@@ -581,11 +672,9 @@ on the host. Design notes, measured timings and every trap hit on the way are in
 
 ## Roadmap
 
-Open work is tracked in [`docs/TODO.md`](docs/TODO.md). The next piece is designed but not built:
-[`docs/IMPORT.md`](docs/IMPORT.md) — dropping unzipped install files into the project folder and
-uploading them to MVS, creating datasets as needed, with a hold list, explicit mappings, a
-`stage`/`upload` command pair and a panel view. After that: exporting from libraries with 100+
-members without a scrolling picker, and dotted `DS.MEMBER` specs (only `DS(MEMBER)` works today).
+Open work is tracked in [`docs/TODO.md`](docs/TODO.md): a panel over `mvs stage` (planned), exporting
+from libraries with 100+ members without a scrolling picker, and dotted `DS.MEMBER` specs (only
+`DS(MEMBER)` works today).
 
 ## Tests
 
