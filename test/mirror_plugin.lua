@@ -33,6 +33,13 @@ case "$cmd" in
     echo "{\"logon_route\":\"$MVS_LOGON_ROUTE\",\"ready\":\"$MVS_READY_PATTERN\",\"limit\":\"$MVS_LOGON_ENTER_LIMIT\"}" ;;
   put)
     echo '{"put":"HERC01.PRACTICE.JCL/HELLO","from":"x","bytes":8,"sha256":"abc","mode":"two-phase"}' ;;
+  info)
+    case "${args[1]}" in
+      HERC01.PRACTICE.JCL.BACKUP) echo '{"name":"HERC01.PRACTICE.JCL.BACKUP","recfm":"FB","lrecl":"80","dsorg":"PO","volser":"TSO002"}' ;;
+      *) echo '{"error":"not found"}' >&2; exit 1 ;;
+    esac ;;
+  alloc)
+    echo '{"allocated":"'"${args[1]}"'"}' ;;
   export)
     if [ "${args[2]}" = "--list" ] || [ "${args[1]}" = "--list" ]; then
       echo '{"mask":"HERC01.*.JCL","datasets":[{"name":"HERC01.PRACTICE.JCL","kind":"PO","recfm":"FB","skipped":false,"members":["HELLO","NEW"]},{"name":"HERC01.PRACTICE.LOAD","kind":"PO","recfm":"U","skipped":true,"members":["LOAD1"]}]}'
@@ -125,6 +132,30 @@ vim.cmd("edit " .. vim.fn.fnameescape(tmp .. "/outside.txt"))
 vim.cmd("write")
 vim.wait(1500, function() return false end, 100)
 print(("outside ignored   : %s"):format(tostring(#vim.fn.readfile(calls) == 0)))
+
+-- :MvsClone: alloc (skipped when the target exists) -> register -> copy -> sync
+reset_calls()
+local cloned = nil
+mvs.clone_flow("HERC01.PRACTICE.JCL", "HERC01.PRACTICE.JCL.BACKUP", function(res) cloned = res end)
+vim.defer_fn(function()
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "x", false)
+end, 2500)
+vim.wait(60000, function() return cloned ~= nil end, 200)
+print("clone result    :", cloned and ("pushed=" .. tostring(cloned.pushed)) or "nil")
+local callsMade = last_calls()
+print(("alloc skipped   : %s"):format(tostring(callsMade:find("alloc", 1, true) == nil)))
+print(("sync selection  : %s"):format(tostring(callsMade:find("--select HERC01.PRACTICE.JCL.BACKUP/HELLO", 1, true) ~= nil)))
+print(("member copied   : %s"):format(tostring(vim.fn.filereadable(mvs.mirror_dir() .. "/HERC01.PRACTICE.JCL.BACKUP/HELLO") == 1)))
+
+-- and a target that does not exist must be allocated first
+reset_calls()
+local cloned2 = nil
+mvs.clone_flow("HERC01.PRACTICE.JCL", "HERC01.NEW.BACKUP", function(res) cloned2 = res end)
+vim.defer_fn(function()
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "x", false)
+end, 2500)
+vim.wait(60000, function() return cloned2 ~= nil end, 200)
+print(("alloc called    : %s"):format(tostring(last_calls():find("alloc", 1, true) ~= nil)))
 
 -- logon_route must reach the CLI as an environment variable (string or list)
 reset_calls()

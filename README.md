@@ -77,7 +77,7 @@ return {
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsClone",
       "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
@@ -95,6 +95,7 @@ return {
       { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
       { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
+      { "<leader>mC", "<cmd>MvsClone<cr>",   desc = "Copy a dataset to a new qualifier" },
       -- the rest
       { "<leader>mt", "<cmd>MvsTso<cr>",     desc = "Run TSO command" },
       { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
@@ -359,7 +360,27 @@ require("mvs3270").setup({
 Because the filetype is what your syntax file keys on, no per-file modelines are needed — and
 modelines would be uploaded back to MVS, which is exactly what you don't want.
 
-### Copying a dataset: "take this PDS, make BACKUP out of it"
+### Copying a dataset in Neovim: `:MvsClone`
+
+```
+:MvsClone HERC01.PRACTICE.JCL HERC01.PRACTICE.JCL.BACKUP
+```
+
+One command does the backup workflow:
+
+1. `ALLOCATE … NEW CATALOG` for the new dataset, DCB copied from the source (`mvs alloc --like`);
+   if the target already exists it is reused instead,
+2. registers it in the mirror (`export`), which creates `mvs/HERC01.PRACTICE.JCL.BACKUP/`,
+3. a picker with the mirrored members of the source, all preselected — deselect what you do
+   not want in the copy, `<CR>` confirms,
+4. copies them locally and pushes them with a normal `sync`: one session, two-phase per
+   member, conflict-guarded, manifest updated.
+
+Nothing reaches MVS before step 4, and step 4 is the same code path as `:MvsSync`, so the
+console shows one logon per batch and the usual `IEF125I`/`IEF126I` pair. Afterwards
+`:MvsStatus` should report the new members as clean.
+
+### Copying a dataset from the shell: "take this PDS, make BACKUP out of it"
 
 `put`/`sync` only write into datasets that already exist, so a new one has to be catalogued
 first (the only path that works through RAKF here is a TSO `ALLOCATE`; a `IEFBR14` job is
@@ -440,6 +461,7 @@ these need `--config`. Exit code `7` means "bulk operation finished with some fa
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
+| `:MvsClone SRC DST` | allocate DST like SRC, register it, copy the picked members, push |
 
 `mvs alloc <ds>` (shell) catalogues a new PDS/target dataset; the plugin has no command for it
 yet, because creating datasets is a deliberate, rare step.
@@ -463,6 +485,7 @@ vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local sta
 vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
+vim.keymap.set("n", "<leader>mC", "<cmd>MvsClone<cr>",  { desc = "MVS: copy a dataset" })
 
 vim.keymap.set("n", "<leader>mm", "<cmd>MvsMessages<cr>", { desc = "MVS: last messages" })
 vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connection check" })

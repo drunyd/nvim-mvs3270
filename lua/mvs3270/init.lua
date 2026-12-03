@@ -617,6 +617,113 @@ function M.sync_flow(opts, cb)
   end)
 end
 
+--- Catalog a dataset on MVS (TSO ALLOCATE). opts: { like = "DS" } copies the DCB.
+M.alloc = function(ds, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "alloc", ds }
+  if opts.like then vim.list_extend(args, { "--like", opts.like }) end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end
+
+--- :MvsClone SRC DST - the backup workflow: allocate DST with SRC's DCB, register it in
+--- the mirror, copy the selected members locally and push them. Nothing is uploaded until
+--- the last step, and that step is a normal sync (two-phase per member).
+function M.clone_flow(src, dst, cb)
+  cb = cb or function() end
+  src = (src or ""):upper()
+  dst = (dst or ""):upper()
+  if src == "" or dst == "" then
+    return notify("usage: :MvsClone <source-ds> <new-ds>", vim.log.levels.ERROR)
+  end
+
+  local src_dir = M.mirror_dir() .. "/" .. src
+  if vim.fn.isdirectory(src_dir) ~= 1 then
+    return notify(("mirror %s first with :MvsExport %s"):format(src, src), vim.log.levels.ERROR)
+  end
+
+  local function report(msg, level) notify(msg, level or vim.log.levels.INFO) end
+
+  local function alloc_then(fn)
+    M.info(dst, function(res)
+      if res then
+        report(("%s already exists - reusing it"):format(dst), vim.log.levels.WARN)
+        return fn()
+      end
+      report(("allocating %s like %s ..."):format(dst, src))
+      M.alloc(dst, { like = src }, function(ares, err)
+        if not ares then
+          return notify(("alloc failed: %s"):format(err or "unknown"), vim.log.levels.ERROR)
+        end
+        fn()
+      end)
+    end)
+  end
+
+  local function register(fn)
+    -- exporting an empty PDS is how the mirror learns about it: folder + manifest entry
+    M.export_run(dst, {}, {}, function(res, err)
+      if not res then
+        return notify(("cannot register %s in the mirror: %s"):format(dst, err or "unknown"),
+          vim.log.levels.ERROR)
+      end
+      fn()
+    end)
+  end
+
+  local function copy_and_push()
+    local members = {}
+    for name, kind in vim.fs.dir(src_dir) do
+      if kind == "file" then table.insert(members, name) end
+    end
+    if #members == 0 then
+      return notify(("no mirrored members in %s"):format(src), vim.log.levels.WARN)
+    end
+    table.sort(members)
+
+    local rows = {}
+    for _, m in ipairs(members) do
+      table.insert(rows, { id = m, label = m, checked = true })
+    end
+    picker.multi(rows, { title = ("copy %s -> %s"):format(src, dst) }, function(picked)
+      if not picked then return cb(nil) end
+      if #picked == 0 then return notify("nothing selected", vim.log.levels.WARN) end
+
+      -- the target folder is created by the export that registers the dataset; make sure,
+      -- because fs_copyfile does not create directories (and reports that as nil+err, not
+      -- as an exception, so a bare pcall would hide it)
+      local dst_dir = M.mirror_dir() .. "/" .. dst
+      vim.fn.mkdir(dst_dir, "p")
+      local copied = {}
+      for _, m in ipairs(picked) do
+        local from = src_dir .. "/" .. m
+        local to = dst_dir .. "/" .. m
+        local ok, err = vim.uv.fs_copyfile(from, to)
+        if not ok then
+          return notify(("copy %s failed: %s"):format(m, tostring(err)), vim.log.levels.ERROR)
+        end
+        table.insert(copied, dst .. "/" .. m)
+      end
+
+      report(("pushing %d member(s) to %s ..."):format(#copied, dst))
+      M.sync(copied, {}, function(res, err2, code2)
+        if not res then
+          return notify(("sync failed: %s"):format(err2 or code2), vim.log.levels.ERROR)
+        end
+        notify(("clone %s -> %s: %d pushed, %d failed, %d conflicts"):format(
+          src, dst, res.pushed or 0, res.failed or 0, res.conflicts or 0),
+          (res.failed or 0) + (res.conflicts or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+        cb(res)
+      end)
+    end)
+  end
+
+  alloc_then(function() register(copy_and_push) end)
+end
+
 --- Drop something from the mirror (nothing is deleted on the host).
 --- opts: { keep_local = bool, ignore = bool (default true), items = {ids/paths} }
 M.forget = function(items, opts, cb)
