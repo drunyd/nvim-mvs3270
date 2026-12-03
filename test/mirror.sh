@@ -253,6 +253,36 @@ check "dry run lists but does not act"     'grep -q "would forget HERC01.PRACTIC
 check "--keep-local leaves the file"       '[ -f mvs/HERC01.PRACTICE.COBOL/A ]'
 check "kept file is ignored anyway"        'grep -q "\"ignored\": \"HERC01.PRACTICE.COBOL/A\"" mvs/.mvs-mirror.json'
 
+echo "== adopt a directory: new PDS mirrored empty, then filled locally"
+# the copy-a-dataset workflow: the target must exist on MVS (mvs alloc ...), then export
+# registers it, then copied-in files are pushed by sync as new members
+mkdir -p "$FAKE/HERC01.CLONE.JCL"; echo "FB 80 800 PO" > "$FAKE/HERC01.CLONE.JCL.attrs"
+( cmd_export 'HERC01.CLONE.JCL' ) >/dev/null 2>&1
+check "empty PDS becomes a tracked folder" '[ -d mvs/HERC01.CLONE.JCL ] && grep -q "\"name\": \"HERC01.CLONE.JCL\"" mvs/.mvs-mirror.json'
+cp mvs/HERC01.PRACTICE.COBOL/A mvs/HERC01.CLONE.JCL/COPIED1 2>/dev/null || cp mvs/HERC01.PRACTICE.COBOL/C mvs/HERC01.CLONE.JCL/COPIED1
+check "copied member shows as new"          '( cmd_status 2>/dev/null | grep -q "new       HERC01.CLONE.JCL/COPIED1" )'
+( cmd_sync ) > "$WORK/out_clone" 2>&1
+check "sync pushed the copied member"       'grep -q "pushed HERC01.CLONE.JCL/COPIED1" "$WORK/out_clone"'
+check "member exists on the host"           '[ -f "$FAKE/HERC01.CLONE.JCL/COPIED1" ]'
+
+echo "== alloc builds the ALLOCATE TSO command"
+# the script-side flag parsing, end to end (a dry run needs no host and no password)
+( "$HERE/bin/mvs" alloc HERC01.NEW.PDS --dry-run ) > "$WORK/alloc_dry" 2>&1
+check "bin/mvs --dry-run prints the ALLOCATE" 'grep -q "ALLOCATE DATASET(.HERC01.NEW.PDS.) NEW CATALOG SPACE(1,1) TRACKS DSORG(PO) RECFM(FB) LRECL(80) BLKSIZE(800) DIR(10)" "$WORK/alloc_dry"'
+( "$HERE/bin/mvs" alloc HERC01.NEW.PDS --recfm FB --dir 20 --dry-run ) > "$WORK/alloc_opts" 2>&1
+check "options reach the command"           'grep -q "DIR(20)" "$WORK/alloc_opts"'
+# and the command it issues (the session primitives live in lib/session.sh, stubbed here)
+eval "$(awk '/^mvs_alloc\(\)/,/^}/' "$HERE/lib/session.sh")"
+mvs_tso() { printf '%s\n' "$1" > "$WORK/alloc_cmd"; MVS_OUT=$(mktemp); printf 'READY\n' > "$MVS_OUT"; return 0; }
+mvs_login() { return 0; }
+mvs_diag() { :; }
+_log_add() { :; }
+( mvs_alloc HERC01.NEW.PDS --blksize 3120 ) > /dev/null 2>&1
+check "mvs_alloc issues the TSO command"    'grep -q "ALLOCATE DATASET(.HERC01.NEW.PDS.)" "$WORK/alloc_cmd" && grep -q "BLKSIZE(3120)" "$WORK/alloc_cmd"'
+mvs_tso() { MVS_OUT=$(mktemp); printf 'IKJ56250I DATASET HERC01.DUP NOT ALLOCATED, DUPLICATE NAME\n' > "$MVS_OUT"; return 0; }
+( mvs_alloc HERC01.DUP ) > /dev/null 2>&1
+check "a duplicate name is an error"        '[ $? -ne 0 ]'
+
 echo "== project file discovery (no --config needed)"
 # the helper lives in lib/session.sh, which this test replaces with stubs - take the
 # function definition only, the surrounding file needs a real emulator

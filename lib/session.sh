@@ -750,6 +750,54 @@ mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sess
   return 1
 }
 
+# ---------------------------------------------------------------- dataset allocation
+# `put`/`sync` only write into datasets that exist. A new PDS has to be catalogued first,
+# and the only path that works with RAKF here is a TSO ALLOCATE (JCL IEFBR14 jobs are
+# rejected - see m0/NOTES.md).
+#
+#   ALLOCATE DATASET('X') NEW CATALOG SPACE(1,1) TRACKS DSORG(PO) RECFM(FB) LRECL(80)
+#            BLKSIZE(800) DIR(10)
+mvs_alloc() { # <ds> [--recfm FB] [--lrecl 80] [--blksize 800] [--dir 10]
+              #        [--space "1,1"] [--unit TRACKS] [--dry-run]
+  local ds="$1"; shift
+  local recfm=FB lrecl=80 blksize=800 dir=10 space="1,1" unit=TRACKS dry=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --recfm) recfm="$2"; shift ;;
+      --lrecl) lrecl="$2"; shift ;;
+      --blksize) blksize="$2"; shift ;;
+      --dir) dir="$2"; shift ;;
+      --space) space="$2"; shift ;;
+      --unit) unit="$2"; shift ;;
+      --dry-run|-n) dry=1 ;;
+      *) echo "alloc: unknown option $1" >&2; return 2 ;;
+    esac
+    shift
+  done
+  ds=$(printf '%s' "$ds" | tr 'a-z' 'A-Z')
+  case "$ds" in
+    *"'"*|"") echo "alloc: invalid dataset name" >&2; return 2 ;;
+  esac
+  [ ${#ds} -le 44 ] || { echo "alloc: dataset name longer than 44 characters" >&2; return 2; }
+
+  local cmd="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit DSORG(PO) RECFM($recfm) LRECL($lrecl) BLKSIZE($blksize) DIR($dir)"
+  if [ "$dry" = 1 ]; then
+    printf '%s\n' "$cmd"
+    return 0
+  fi
+  mvs_login || return $?
+  mvs_tso "$cmd" || return $?
+  local out; out=$(cat "$MVS_OUT")
+  if printf '%s\n' "$out" | grep -qE 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID'; then
+    MVS_LAST_ERROR=$(printf '%s\n' "$out" | grep -E 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID' | head -1)
+    mvs_diag "alloc $ds failed: $MVS_LAST_ERROR"
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+  _log_add "allocated $ds ($recfm LRECL=$lrecl BLKSIZE=$blksize DIR=$dir)"
+  return 0
+}
+
 # ---------------------------------------------------------------- card reader
 mvs_submit() { # mvs_submit <jcl-file> - no TSO session needed
   local deck="$1"

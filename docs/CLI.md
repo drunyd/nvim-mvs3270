@@ -206,6 +206,20 @@ a conflict stopped a file.
 Note: on a sequential dataset the two-phase trick does not apply (a PS dataset cannot be
 temperature-renamed), so `sync`/`put` upload it directly, still guarded by the hash.
 
+### `alloc <ds> [--like DS] [--recfm R] [--lrecl N] [--blksize N] [--dir N] [--space "1,1"] [--unit TRACKS] [--dry-run]`
+
+Catalog a new dataset with a TSO `ALLOCATE ... NEW CATALOG` (a PDS: `DSORG(PO)` with `DIR`).
+`--like DS` copies RECFM/LRECL/BLKSIZE from an existing dataset, which is what you want when
+cloning one. `--dry-run` prints the command and touches nothing, so it needs no session.
+
+Why this exists: `put`/`sync` write into existing datasets only, and the JCL route (`IEFBR14`)
+is rejected by RAKF on the tested systems, so allocation has to go through TSO.
+
+```
+ALLOCATE DATASET('X') NEW CATALOG SPACE(1,1) TRACKS DSORG(PO) RECFM(FB) LRECL(80)
+         BLKSIZE(800) DIR(10)
+```
+
 ### `hash <ds(member)>`
 sha256 of the host copy, plus its size. JSON: `{"name":…,"sha256":…,"bytes":…}`.
 The value matches `sha256sum` of the downloaded file, i.e. lines joined with LF **plus a trailing

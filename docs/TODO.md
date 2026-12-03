@@ -15,7 +15,12 @@ TSO `ALLOC` creates a dataset, but only the first allocation; the current code n
 `ALLOC`, and JCL `IEFBR14` jobs are blocked by RAKF on TK4-/TK5 (proven earlier for
 `:MvsSubmit`), so the TSO `ALLOCATE` path is the one to explore.
 
-**Shape to decide:**
+**Partially done (v0.7.3):** `mvs alloc <ds> [--like DS] [--dry-run]` catalogues a dataset
+with a TSO `ALLOCATE`, which was the missing half - the other half (writing a whole tree of
+local files into it) is the recipe in the README: `alloc`, `export` the empty dataset to
+register it, copy files in, `sync`.
+
+**Shape to decide (still open):**
 
 - a small declarative manifest in the folder, e.g. `mvs-upload.toml` / `.mvsimport`:
   ```ini

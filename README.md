@@ -359,6 +359,25 @@ require("mvs3270").setup({
 Because the filetype is what your syntax file keys on, no per-file modelines are needed — and
 modelines would be uploaded back to MVS, which is exactly what you don't want.
 
+### Copying a dataset: "take this PDS, make BACKUP out of it"
+
+`put`/`sync` only write into datasets that already exist, so a new one has to be catalogued
+first (the only path that works through RAKF here is a TSO `ALLOCATE`; a `IEFBR14` job is
+rejected):
+
+```sh
+mvs alloc HERC01.PRACTICE.JCL.BACKUP --like HERC01.PRACTICE.JCL   # copy the DCB
+mvs export HERC01.PRACTICE.JCL.BACKUP      # registers the empty PDS -> mvs/HERC01.PRACTICE.JCL.BACKUP/
+cp mvs/HERC01.PRACTICE.JCL/* mvs/HERC01.PRACTICE.JCL.BACKUP/      # pick the members you want
+mvs status                                 # they show up as "new"
+mvs sync                                   # one session, two-phase per member
+```
+
+`mvs alloc` options: `--like DS` (RECFM/LRECL/BLKSIZE from an existing dataset), `--recfm`,
+`--lrecl`, `--blksize`, `--dir`, `--space`, `--unit`, `--dry-run` (prints the `ALLOCATE` it
+would issue). Owner and catalog come from the userid, so the name has to start with an HLQ
+that userid is allowed to create.
+
 ### Changing your mind: `:MvsForget`
 
 `export` is not a commitment. To take something back out of the project:
@@ -421,6 +440,9 @@ these need `--config`. Exit code `7` means "bulk operation finished with some fa
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
+
+`mvs alloc <ds>` (shell) catalogues a new PDS/target dataset; the plugin has no command for it
+yet, because creating datasets is a deliberate, rare step.
 | `:MvsConfig` | effective configuration, mirror root and its source |
 | `:MvsReload` | re-read `.mvs3270` |
 | `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
@@ -530,6 +552,7 @@ bin/mvs status [--remote] | sync [--select …] [--exclude …] [--force] [--dry
 bin/mvs put <path> [--force] | which <path>
 bin/mvs forget <id|path>... [--keep-local] [--no-ignore] [--dry-run]
 
+bin/mvs alloc DS [--like DS] [--recfm …] [--lrecl …] [--dir …] [--dry-run]
 bin/mvs recover | --json on every command | --config FILE (else .mvs3270 is found upward)
 ```
 

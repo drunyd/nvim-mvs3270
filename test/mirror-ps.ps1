@@ -212,6 +212,17 @@ Check 'export does not bring it back' (-not (Test-Path (Join-Path $proj 'mvs/HER
 Check 'host copy untouched'     ((Get-ChildItem (Join-Path $fake 'HERC01.TEST.COBOL') -File).Count -eq $before)
 Check 'ignored list survives export' ((Get-Content (Join-Path $proj 'mvs/.mvs-mirror.json') -Raw) -match '"ignored": "HERC01.TEST.COBOL"')
 
+Write-Output '== adopt a directory: new PDS mirrored empty, then filled locally'
+New-FakePds 'HERC01.CLONE.JCL' @()
+Invoke-Export 'HERC01.CLONE.JCL' '' '' '' $false $false | Out-Null
+Check 'empty PDS becomes a tracked folder' (Test-Path (Join-Path $proj 'mvs/HERC01.CLONE.JCL'))
+Check 'dataset recorded in the manifest'   ((Get-Content (Join-Path $proj 'mvs/.mvs-mirror.json') -Raw) -match '"name": "HERC01.CLONE.JCL"')
+Copy-Item (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/FIRST') (Join-Path $proj 'mvs/HERC01.CLONE.JCL/COPIED1')
+$stClone = (Invoke-MirrorStatus $false) -join "`n"
+Check 'copied member shows as new' ($stClone -match 'new\s+HERC01.CLONE.JCL/COPIED1')
+Invoke-MirrorSync '' '' $false $false | Out-Null
+Check 'sync pushed the copied member' (Test-Path (Join-Path $fake 'HERC01.CLONE.JCL/COPIED1'))
+
 Write-Output '== CRLF in the local file (what a Windows emulator/editor produces)'
 # s3270.exe on Windows may hand us CRLF line endings, and an editor may write them back.
 # The manifest hash is the LF-normalised content, so neither may look like a change.

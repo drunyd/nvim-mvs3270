@@ -54,6 +54,8 @@ $script:DryRun = $false
 $script:KeepLocal = $false
 $script:NoIgnore = $false
 $script:RemoteCheck = $false
+$script:AllocLike = ''
+$script:AllocOpts = @{}
 
 function Show-Usage {
     @'
@@ -83,6 +85,9 @@ project mirror (see docs/MIRROR.md):
   which <path>            which MVS name does this mirror file belong to?
   forget <id|path>...     drop from the mirror, remember it  [--keep-local] [--no-ignore]
   recover                 stop and restart TSO/TCAS: clears a userid stuck "IN USE"
+  alloc <ds>              catalog a new PDS with a TSO ALLOCATE (put/sync need it)
+                            --like DS   copy RECFM/LRECL/BLKSIZE from DS
+                            --recfm/--lrecl/--blksize/--dir/--space/--unit  --dry-run
 
 options:
   --json                  JSON output
@@ -239,6 +244,41 @@ function Invoke-Write([string]$spec, [string]$file, [bool]$twoPhase, [string]$ex
     }
 }
 
+function Invoke-Alloc([string]$ds, [string]$like, [hashtable]$opts, [bool]$dryRun) {
+    $recfm = 'FB'; $lrecl = '80'; $blksize = '800'; $dir = '10'; $space = '1,1'; $unit = 'TRACKS'
+    if ($opts.ContainsKey('recfm')) { $recfm = $opts['recfm'] }
+    if ($opts.ContainsKey('lrecl')) { $lrecl = $opts['lrecl'] }
+    if ($opts.ContainsKey('blksize')) { $blksize = $opts['blksize'] }
+    if ($opts.ContainsKey('dir')) { $dir = $opts['dir'] }
+    if ($opts.ContainsKey('space')) { $space = $opts['space'] }
+    if ($opts.ContainsKey('unit')) { $unit = $opts['unit'] }
+
+    if ($like) {
+        Require-Password
+        Start-Logon
+        $details = Invoke-TsoCommand ("LISTDS '{0}'" -f $like.ToUpperInvariant())
+        $attrs = Get-ListdsAttrs $details
+        if ($attrs.Recfm) { $recfm = $attrs.Recfm }
+        if ($attrs.Lrecl) { $lrecl = $attrs.Lrecl }
+        if ($attrs.Blksize) { $blksize = $attrs.Blksize }
+    }
+
+    $name = $ds.ToUpperInvariant()
+    $cmd = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) {2} DSORG(PO) RECFM({3}) LRECL({4}) BLKSIZE({5}) DIR({6})" -f `
+        $name, $space, $unit, $recfm, $lrecl, $blksize, $dir)
+    if ($dryRun) { Write-Output $cmd; return }
+
+    Require-Password
+    Start-Logon
+    $out = Invoke-TsoCommand $cmd
+    if ($out -match 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID') {
+        Emit-Error ("alloc {0} failed: {1}" -f $name, ($out -split "`n" | Where-Object { $_ -match 'IKJ|NOT |DUPLICATE' } | Select-Object -First 1)) 1
+    }
+    Add-Log ("allocated {0} ({1} LRECL={2} BLKSIZE={3} DIR={4})" -f $name, $recfm, $lrecl, $blksize, $dir)
+    if ($script:Json) { Write-Output (ConvertTo-JsonCompact ([ordered]@{ allocated = $name })) }
+    else { Write-Output ("allocated {0}" -f $name) }
+}
+
 function Invoke-Hash([string]$spec) {
     Require-Password
     Start-Logon
@@ -357,6 +397,13 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--keep-local') { $script:KeepLocal = $true }
     elseif ($a -eq '--no-ignore') { $script:NoIgnore = $true }
     elseif ($a -eq '--remote') { $script:RemoteCheck = $true }
+    elseif ($a -eq '--like') { $i++; $script:AllocLike = [string]$argv[$i] }
+    elseif ($a -eq '--recfm') { $i++; $script:AllocOpts['recfm'] = [string]$argv[$i] }
+    elseif ($a -eq '--lrecl') { $i++; $script:AllocOpts['lrecl'] = [string]$argv[$i] }
+    elseif ($a -eq '--blksize') { $i++; $script:AllocOpts['blksize'] = [string]$argv[$i] }
+    elseif ($a -eq '--dir') { $i++; $script:AllocOpts['dir'] = [string]$argv[$i] }
+    elseif ($a -eq '--space') { $i++; $script:AllocOpts['space'] = [string]$argv[$i] }
+    elseif ($a -eq '--unit') { $i++; $script:AllocOpts['unit'] = [string]$argv[$i] }
     elseif ($a.StartsWith('-')) { Emit-Error ("unknown option {0}" -f $a) 2 }
     else {
         if ($Cmd -eq '') { $Cmd = $a } else { [void]$CmdArgs.Add($a) }
@@ -404,6 +451,8 @@ try {
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
+        'alloc'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'alloc needs a dataset name' 2 }
+                    Invoke-Alloc $CmdArgs[0] $script:AllocLike $script:AllocOpts $script:DryRun }
         ''        { Show-Usage; exit 2 }
         default   { Emit-Error ("unknown command: {0}" -f $Cmd) 2 }
     }

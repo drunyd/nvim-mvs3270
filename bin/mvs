@@ -47,6 +47,11 @@ commands:
   delete <ds(member)>     delete a member
   tso "<command>"         run a TSO command, print its (paged) output
   submit <file.jcl>       submit a JCL deck through the 3505 card reader
+  alloc <ds> [options]    catalog a new PDS with a TSO ALLOCATE (needed before put/sync
+                          can write into a dataset that does not exist yet). options:
+                            --like DS          copy RECFM/LRECL/BLKSIZE from DS
+                            --recfm/--lrecl/--blksize/--dir/--space/--unit
+                            --dry-run          print the ALLOCATE, do nothing
   console "<command>"     MVS console command via the Hercules HTTP console
   recover                 stop and restart TSO/TCAS on the console: clears a userid that
                           is stuck "IN USE" (WAITING FOR RECONNECT). Ends all TSO sessions.
@@ -306,6 +311,41 @@ cmd_tso() {
 
 cmd_submit() { mvs_submit "$1" || exit $?; }
 
+cmd_alloc() {
+  local ds="$1"; shift
+  local like="" args=() dry=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --like) like="$2"; shift ;;
+      --dry-run|-n) dry=1; args+=("$1") ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  # a dry run without --like needs neither credentials nor a session
+  if [ "$dry" = 0 ] || [ -n "$like" ]; then need_pass; fi
+  if [ -n "$like" ]; then
+    mvs_login || exit $?
+    mvs_tso "LISTDS '$like'" || exit $?
+    local recfm lrecl blk
+    read -r recfm lrecl blk _ <<<"$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print}' "$MVS_OUT")"
+    [ -n "$recfm" ] && args+=(--recfm "$recfm")
+    [ -n "$lrecl" ] && args+=(--lrecl "$lrecl")
+    [ -n "$blk" ] && args+=(--blksize "$blk")
+  fi
+  if [ "$dry" = 1 ] && [ -z "$like" ]; then
+    mvs_alloc "$ds" "${args[@]}" || exit $?
+    exit 0
+  fi
+  mvs_login || exit $?
+  mvs_alloc "$ds" "${args[@]}" || exit $?
+  if [ "$JSON" = 1 ]; then
+    printf '{"allocated":"%s"}\n' "$(jesc "$ds")"
+  else
+    echo "allocated $ds"
+  fi
+}
+
 cmd_console() { mvs_console "$1"; }
 
 # ------------------------------------------------------------------ dispatch
@@ -393,6 +433,7 @@ case "$CMD" in
   delete)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_delete "${ARGS[0]}" ;;
   tso)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_tso "${ARGS[0]}" ;;
   submit)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_submit "${ARGS[0]}" ;;
+  alloc)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_alloc "${ARGS[@]}" ;;
   console)  [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_console "${ARGS[0]}" ;;
   recover)  need_pass; mvs_recover || exit $? ;;
   "")       usage; exit 2 ;;
