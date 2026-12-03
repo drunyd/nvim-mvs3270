@@ -251,15 +251,21 @@ function Complete-ImportRowsHost($rows, $map) {
     return $rows
 }
 
+function ConvertTo-ImportId([string]$value) {
+    # DS(MEMBER) is what the plan displays; DS/MEMBER is what --select takes
+    if ($value -match '^(.+)\((.+)\)$') { return ($Matches[1] + '/' + $Matches[2]) }
+    return $value
+}
+
 function Test-ImportSelected($r, [string]$select, [string]$exclude) {
     $id = $r.Ds; if ($r.Member) { $id = $r.Ds + '/' + $r.Member }
     if ($exclude) {
-        $ex = $exclude -split ','
+        $ex = @($exclude -split ',' | ForEach-Object { ConvertTo-ImportId $_ })
         if ($ex -contains $r.Ds) { return $false }
         if ($r.Member -and $ex -contains $id) { return $false }
     }
     if (-not $select) { return $true }
-    $sel = $select -split ','
+    $sel = @($select -split ',' | ForEach-Object { ConvertTo-ImportId $_ })
     if ($sel -contains $r.Ds) { return $true }
     if ($r.Member -and $sel -contains $id) { return $true }
     return $false

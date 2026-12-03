@@ -507,6 +507,31 @@ M.sync = with_pass(function(ids, opts, cb)
   end)
 end)
 
+--- The upload plan for the mirror folder (same as `mvs stage`).
+M.stage = with_pass(function(opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "stage", "--to", M.mirror_dir() }
+  if opts.select and opts.select ~= "" then vim.list_extend(args, { "--select", opts.select }) end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
+--- Push the given ids (datasets and DS/MEMBER), creating what is missing.
+M.upload = with_pass(function(ids, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "upload", "--to", M.mirror_dir() }
+  if ids and #ids > 0 then vim.list_extend(args, { "--select", table.concat(ids, ",") }) end
+  if opts.force then table.insert(args, "--force") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
 --- Push one local file back to MVS using the manifest's hash as the guard.
 M.put = with_pass(function(path, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end

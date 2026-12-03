@@ -318,15 +318,18 @@ _imp_cleanup() {
   IMP_TMP=""; IMP_HOLD=""; IMP_MAP=""; IMP_DCB=""
 }
 
-_imp_selected() { # <ds> <member>
+_imp_selected() { # <ds> <member>; the lists may use DS/MEMBER or DS(MEMBER)
   local ds="$1" mem="$2"
+  local sel_norm excl_norm
+  sel_norm=$(printf '%s' "$IMP_SEL" | tr ',' '\n' | sed -E 's/^(.*)\((.*)\)$/\1\/\2/')
+  excl_norm=$(printf '%s' "$IMP_EXCL" | tr ',' '\n' | sed -E 's/^(.*)\((.*)\)$/\1\/\2/')
   if [ -n "$IMP_EXCL" ]; then
-    printf '%s\n' "$IMP_EXCL" | tr ',' '\n' | grep -qxF -- "$ds" && return 1
-    [ -n "$mem" ] && printf '%s\n' "$IMP_EXCL" | tr ',' '\n' | grep -qxF -- "$ds/$mem" && return 1
+    printf '%s\n' "$excl_norm" | grep -qxF -- "$ds" && return 1
+    [ -n "$mem" ] && printf '%s\n' "$excl_norm" | grep -qxF -- "$ds/$mem" && return 1
   fi
   [ -z "$IMP_SEL" ] && return 0
-  printf '%s\n' "$IMP_SEL" | tr ',' '\n' | grep -qxF -- "$ds" && return 0
-  [ -n "$mem" ] && printf '%s\n' "$IMP_SEL" | tr ',' '\n' | grep -qxF -- "$ds/$mem" && return 0
+  printf '%s\n' "$sel_norm" | grep -qxF -- "$ds" && return 0
+  [ -n "$mem" ] && printf '%s\n' "$sel_norm" | grep -qxF -- "$ds/$mem" && return 0
   return 1
 }
 

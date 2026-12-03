@@ -1,7 +1,7 @@
 # Importing local files (install material) onto MVS
 
-**Status: phase 1 implemented (bash `mvs stage` / `mvs upload`); dataset creation is still
-blocked on TK5 - see section 15.** Decisions D1–D9 were taken in the design
+**Status: implemented** - `mvs stage` / `mvs upload` (bash and PowerShell) and the `:MvsUpload`
+panel. See section 15 for what was verified live and section 10 for the panel. Decisions D1–D9 were taken in the design
 discussion of 2026-12-03; D2 was simplified the same day: **there is only one folder** — the
 project mirror.
 

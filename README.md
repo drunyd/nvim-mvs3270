@@ -84,7 +84,7 @@ return {
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsUpload",
       "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
@@ -102,6 +102,7 @@ return {
       { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
       { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
+      { "<leader>mU", "<cmd>MvsUpload<cr>",  desc = "Upload panel (files from the laptop)" },
       { "<leader>mX", "<cmd>MvsDelete<cr>",  desc = "Delete a member" },
       { "<leader>mO", "<cmd>MvsConsole<cr>", desc = "MVS console command" },
       { "<leader>mr", "<cmd>MvsReload<cr>",  desc = "Reload .mvs3270" },
@@ -116,15 +117,12 @@ return {
 }
 ```
 
-Importing files you received is a shell job for now — there is no command to stub for it:
+With the panel: `:MvsUpload` (a view over `mvs stage`, see below), or the same thing from the shell:
 
 ```sh
 mvs stage      # plan: every local file, its target, which datasets would be created
 mvs upload     # create + push in one session
 ```
-
-A **planned** panel (`:MvsUpload`, a view over `mvs stage` — not implemented yet); when it lands it gets a command, a
-`cmd` entry and a keymap here.
 
 > **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
 > `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
@@ -230,6 +228,13 @@ Precedence: plugin defaults < `setup()` options < `.mvs3270`. Copy
 If you want the file in the repository, use `pass_env` or `pass_cmd` and keep the secret elsewhere.
 
 `:MvsConfig` shows the effective values and which file supplied them; `:MvsReload` re-reads it.
+
+**Nothing is cached.** Every `mvs` run re-reads the nearest `.mvs3270` (or the one given with
+`--config`), so the last saved value always wins: change `mirror_root`, `mask`, `user` or a DCB
+override, and the next `stage`/`upload`/`:MvsExport` uses it. The plugin re-reads the file on
+`BufEnter`, on a directory change and when you save the file itself. The mirror commands are also
+given the resolved mirror folder explicitly (`--to <mirror_dir>`), so the plugin and the CLI cannot
+disagree about *which* folder is the mirror even when the CLI's working directory differs.
 
 ## Two session modes — one TSO session per userid
 
@@ -510,8 +515,35 @@ carrier PDS (`MVS_ALLOC_CARRIER`, else the first PDS of the mirror, else `<user>
 After a successful upload the files are ordinary mirror files: `:w`, `:MvsSync`, `:MvsStatus`,
 `:MvsDiff`, `:MvsForget` all apply.
 
-Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md). A panel over `mvs stage`
-(**planned**, not implemented) is the next step; today the plan is the command itself.
+### The panel: `:MvsUpload`
+
+```
+ MVS upload — mvs/            1 to upload (0 dataset(s) to create) · 0 held · 4 synced · 0 blocked
+ <Space> hold/upload   m map   D dcb   a add from MVS   r rescan   <CR> upload   q close
+
+ [=] HERC01.LCTEST.JCL/FOURTH     HERC01.LCTEST.JCL(FOURTH)    synced
+ [x] HERC01.LCTEST.JCL/panelj     HERC01.LCTEST.JCL(PANELJ)    -> exists FB 80 3120 DIR 10 TRACKS(5,5) (renamed from panelj)
+ [?] notes.txt                    notes.txt                    unmapped (suggested: NOTES)
+```
+
+It is a **view over `mvs stage`** — the rows are the CLI's plan, and nothing is cached between
+opens. The keys change files, not memory:
+
+| key | does |
+|---|---|
+| `<Space>` | hold / un-hold the row → a line in `mvs/.mvs-hold` |
+| `m` | map the row to `DATASET` or `DATASET(MEMBER)` → a line in `mvs/.mvs-map` |
+| `D` | edit the DCB that would be used for that dataset → a `dcb …` line in `.mvs-map` |
+| `a` | add datasets from MVS: mask → picker → downloads into the folder (`synced` rows) |
+| `r` | rescan (run `mvs stage` again) |
+| `<CR>` | one confirmation, then `mvs upload --select …` for the `[x]` rows |
+| `q` | close |
+
+Because the panel only edits those two files, the next run — from the panel, the shell, or a
+cron job — does exactly what the panel showed. `.mvs-hold` / `.mvs-map` are plain text: `git diff`
+shows what you parked, and hand-editing them is fine.
+
+Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 
 ## Commands
 
@@ -533,6 +565,7 @@ Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md). A panel over `mvs stag
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
+| `:MvsUpload` | upload panel: the `stage` plan, hold/map rows, one `<CR>` to push |
 
 Creating a dataset is deliberately **not** a plugin command: `mvs alloc HERC01.NEW.PDS --like
 HERC01.PRACTICE.JCL` catalogues it (TSO `ALLOCATE … NEW CATALOG`) and then `mvs export` registers
@@ -558,6 +591,7 @@ vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local sta
 vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
+vim.keymap.set("n", "<leader>mU", "<cmd>MvsUpload<cr>", { desc = "MVS: upload panel" })
 vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
 vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
 vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })

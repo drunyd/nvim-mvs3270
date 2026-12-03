@@ -28,6 +28,11 @@ else
 fi
 
 echo
+echo "== :MvsUpload panel (fake CLI)"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/upload_panel.lua')" -c 'qa!' || fail=1
+
+echo
 echo "== PowerShell import (fake host)"
 if command -v pwsh >/dev/null 2>&1; then
   pwsh -NoProfile -File "$HERE/test/import-ps.ps1" || fail=1
