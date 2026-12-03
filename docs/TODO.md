@@ -5,38 +5,24 @@ start without re-discovering it.
 
 ## 1. Install files from the laptop → new datasets on MVS
 
-**Want:** unpack files shipped as plain text on the laptop (install material: JCL, source,
-procs), put them in a project folder, and push them to MVS as **new datasets under a chosen
-HLQ**, without creating every dataset by hand on the host.
+**Design agreed** (2026-12-03): see [`IMPORT.md`](IMPORT.md). Summary:
 
-**Why it is not just `sync`:** `sync`/`put` only write to things that already exist (a member of
-a known PDS, or a sequential dataset). Allocating a *catalogued* dataset is a host operation:
-TSO `ALLOC` creates a dataset, but only the first allocation; the current code never issues
-`ALLOC`, and JCL `IEFBR14` jobs are blocked by RAKF on TK4-/TK5 (proven earlier for
-`:MvsSubmit`), so the TSO `ALLOCATE` path is the one to explore.
+- the folder *is* the plan: directory name = dataset, file name = member, a root file whose name
+  is a valid dataset = sequential dataset (D7);
+- names must already be legal MVS — no case folding, no truncation, no prefixing; anything else
+  is *unmapped* and never uploaded until mapped (D3), with a one-key suggestion in the panel;
+- `.mvs-hold` (plain lines) parks files/datasets temporarily (D1), `.mvs-map` carries explicit
+  target mappings and per-dataset DCB overrides;
+- a name collision holds both rows and warns (D4); an existing dataset is reused with its own
+  DCB and a warning (D5); an existing member is overwritten through the usual two-phase path
+  with a backup (D6);
+- DCB defaults by qualifier (JCL 80/3120, COBOL/ASM 80/27920, else 80/8000, `TRACKS(5,5)`,
+  `DIR(10)`) (D8);
+- CLI first (`mvs stage`, `mvs upload`), then the PowerShell port, then the `:MvsUpload` panel as
+  a thin view (D9).
 
-**Where it stands:** `mvs alloc <ds> [--like DS] [--dry-run]` exists in both CLIs (v0.7.3) and
-catalogues a dataset with a TSO `ALLOCATE`, which is the piece `put`/`sync` cannot do. A
-`:MvsClone` command was tried in v0.8.0 and **removed** again (v0.8.3): copying one PDS to
-another qualifier is the narrow case, and the real job is importing a tree of local files -
-that needs its own design, not a clone shortcut.
-
-**Shape to decide (still open):**
-
-- a small declarative manifest in the folder, e.g. `mvs-upload.toml` / `.mvsimport`:
-  ```ini
-  hlq = HERC01.INSTALL
-  [[dataset]]
-  local = "jcl/*.jcl"        # or a directory -> one member per file
-  name  = "{hlq}.JCL"        # PDS, RECFM=FB LRECL=80
-  ```
-- or infer: a local directory `HERC01.INSTALL.JCL/` → PDS with that name, one member per file.
-- commands to design: `mvs import <dir>` (dry-run first: show the ALLOC commands and the
-  members), `--hlq`, `--recfm/--lrecl/--blksize`, `--replace`.
-- questions: line ending / trailing spaces (JCL columns 73–80), what to do when the dataset
-  exists (fail / merge / replace member by member), and whether to reuse the two-phase write for
-  members of an existing PDS.
-- the same machinery is what `export` of a *new* dataset would need in reverse (`mvs alloc <ds>`).
+Nothing is implemented yet. `mvs alloc` (v0.7.3) is the piece that already exists and that this
+builds on.
 
 ## 2. Exporting from libraries with 100+ members
 

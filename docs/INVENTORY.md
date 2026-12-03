@@ -19,7 +19,8 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `docs/CLI.md` | interface spec for any implementation | written |
 | `docs/WINDOWS.md` | Windows setup, first-run checklist, PowerShell parity table | written |
 | `docs/TK5.md` | TK5/ISPF logon + logoff, stranded userid recovery, ports | live-verified |
-| `docs/TODO.md` | open items: install-file import, big-library export, dotted specs, PowerShell parity | note |
+| `docs/TODO.md` | open items: install-file import, big-library export, dotted specs | note |
+| `docs/IMPORT.md` | agreed design for importing local files (hold/map/alloc/stage/upload) | **design only** |
 | `docs/MIRROR.md` | project mirror: bulk get/save-back, manifest, selection | implemented (bash) |
 | `lib/mirror.sh` | export/status/which/put/sync/forget + manifest (bash) | implemented, offline-tested |
 | `lib/mvs3270-mirror.ps1` | the same for PowerShell | implemented, offline-tested |

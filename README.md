@@ -581,10 +581,11 @@ on the host. Design notes, measured timings and every trap hit on the way are in
 
 ## Roadmap
 
-Open work is tracked in [`docs/TODO.md`](docs/TODO.md): importing install files from the laptop
-into new datasets, exporting from libraries with 100+ members without a scrolling picker,
-dotted `DS.MEMBER` specs (only `DS(MEMBER)` works today), and bringing the PowerShell CLI up to
-the bash one.
+Open work is tracked in [`docs/TODO.md`](docs/TODO.md). The next piece is designed but not built:
+[`docs/IMPORT.md`](docs/IMPORT.md) — dropping unzipped install files into the project folder and
+uploading them to MVS, creating datasets as needed, with a hold list, explicit mappings, a
+`stage`/`upload` command pair and a panel view. After that: exporting from libraries with 100+
+members without a scrolling picker, and dotted `DS.MEMBER` specs (only `DS(MEMBER)` works today).
 
 ## Tests
 
