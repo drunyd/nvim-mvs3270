@@ -409,18 +409,12 @@ function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dr
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     foreach ($r in $work) {
         $file = Join-Path $root $r.Local
-        # a lower-case file name (or one with an extension) is renamed to the member name it
-        # gets on MVS, so the folder stays canonical for later :w / :MvsSync
+        # the file is renamed to its member name only AFTER a successful upload: renaming
+        # first leaves an empty or half-moved file behind when the transfer fails
         $baseName = Split-Path $r.Local -Leaf
+        $newLocal = ''
         if ($r.Member -and ($r.Member -cne $baseName)) {
             $newLocal = $r.Local.Substring(0, $r.Local.Length - $baseName.Length) + $r.Member
-            $newFile = Join-Path $root $newLocal
-            try {
-                Move-Item -Force $file $newFile
-                if (-not $script:Json) { Write-Output ('renamed {0} -> {1}' -f $r.Local, $newLocal) }
-                $r.Local = $newLocal
-                $file = $newFile
-            } catch { }
         }
         $spec = $r.Ds; if ($r.Member) { $spec = ('{0}({1})' -f $r.Ds, $r.Member) }
         $twoPhase = ($r.Kind -eq 'MEM')
@@ -435,6 +429,19 @@ function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dr
         Write-Verbose2 ("upload: {0} -> {1}" -f $r.Local, $spec)
         try {
             $res = Send-FileGuarded $spec $file $expect $force $twoPhase
+            if ($newLocal) {
+                $newFile = Join-Path $root $newLocal
+                try {
+                    Move-Item -Force $file $newFile
+                    if (-not (Test-Path $newFile) -or (Get-Item $newFile).Length -eq 0) { throw 'empty after rename' }
+                    if (-not $script:Json) { Write-Output ('renamed {0} -> {1}' -f $r.Local, $newLocal) }
+                    Add-Log ("renamed {0} -> {1}" -f $baseName, $r.Member)
+                    $r.Local = $newLocal
+                    $file = $newFile
+                } catch {
+                    Write-Info ("warning: uploaded {0}, could not rename the local file {1}" -f $r.Member, $baseName)
+                }
+            }
             $id = $r.Ds; $mem = '-'
             if ($r.Member) { $id = $r.Ds + '/' + $r.Member; $mem = $r.Member }
             $records += @{ Id = $id; Ds = $r.Ds; Member = $mem; Kind = $r.Kind

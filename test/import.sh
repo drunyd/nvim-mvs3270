@@ -258,6 +258,15 @@ rm -f "$FAKE/HERC01.NEW.JCL/TWO2"
 check "selected file uploaded"           'grep -q "TWO" "$FAKE/HERC01.NEW.JCL/TWO2"'
 check "unselected edit not uploaded"     '! grep -q "EDITED" "$FAKE/HERC01.NEW.JCL/HELLO"'
 
+echo "== a failed upload does not rename the local file"
+printf '//WILLFAIL JOB\n' > mvs/HERC01.NEW.JCL/willfail.jcl
+chmod 000 mvs/HERC01.NEW.JCL/willfail.jcl 2>/dev/null || true
+( cmd_upload --select HERC01.NEW.JCL/WILLFAIL ) > "$WORK/up_fail.txt" 2>&1 || true
+chmod 644 mvs/HERC01.NEW.JCL/willfail.jcl 2>/dev/null || true
+check "file keeps its name when the upload fails" '[ -f mvs/HERC01.NEW.JCL/willfail.jcl ] && [ ! -e mvs/HERC01.NEW.JCL/WILLFAIL ]'
+check "and no stray file was created"            '[ -z "$(ls -A . | grep -E "^(/|\\\\)$")" ]'
+rm -f mvs/HERC01.NEW.JCL/willfail.jcl
+
 echo "== a forgotten dataset is not uploadable"
 ( cmd_forget HERC01.NEW.COBOL ) >/dev/null 2>&1
 mkdir -p mvs/HERC01.NEW.COBOL

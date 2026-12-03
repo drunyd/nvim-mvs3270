@@ -543,24 +543,30 @@ cmd_upload() {
     [ -n "$rel" ] || continue
     [ "$mem" = - ] && mem=""
     [ "$expect" = - ] && expect=""
-    # a lower-case file name (or one with an extension) is renamed to the member name it
-    # will have on MVS, so the folder stays in canonical shape for later :w / sync
-    local base="${rel##*/}" dir_rel="${rel%/*}"
+    # A lower-case file name (or one with an extension) will be RENAMED to the member name
+    # it gets on MVS - but only after the upload succeeded. Renaming first leaves an empty
+    # or half-moved file behind when the transfer fails.
+    local base="${rel##*/}" dir_rel="${rel%/*}" newrel=""
     if [ -n "$mem" ] && [ "$mem" != "$base" ]; then
-      local from="$MVS_MIRROR/$rel" to
-      if [ "$dir_rel" = "$rel" ]; then to="$MVS_MIRROR/$mem"; else to="$MVS_MIRROR/$dir_rel/$mem"; fi
-      if mv "$from" "$to" 2>/dev/null; then
-        _log "renamed $rel -> ${to#"$MVS_MIRROR"/}"
-        [ "$JSON" = 1 ] || printf 'renamed %s -> %s\n' "$rel" "${to#"$MVS_MIRROR"/}"
-        rel="${to#"$MVS_MIRROR"/}"
-      fi
+      if [ "$dir_rel" = "$rel" ]; then newrel="$mem"; else newrel="$dir_rel/$mem"; fi
     fi
     spec="$ds"; [ -n "$mem" ] && spec="$ds($mem)"
     _log "upload: $rel -> $spec (expect ${expect:-none})"
     if mirror_put_one "$spec" "$MVS_MIRROR/$rel" "$expect" "$force" "$([ "$kind" = MEM ] && echo 1 || echo 0)"; then
+      sha="$PUT_SHA"; bytes=$(wc -c < "$MVS_MIRROR/$rel")
+      if [ -n "$newrel" ]; then
+        if mv "$MVS_MIRROR/$rel" "$MVS_MIRROR/$newrel" 2>/dev/null && [ -s "$MVS_MIRROR/$newrel" ]; then
+          rel="$newrel"
+          _log_add "renamed $base -> ${newrel##*/}"
+          [ "$JSON" = 1 ] || printf 'renamed %s -> %s\n' "${dir_rel:+$dir_rel/}$base" "$newrel"
+        else
+          # never leave the upload's content in a file nobody expects
+          [ -e "$MVS_MIRROR/$rel" ] || mv "$MVS_MIRROR/$newrel" "$MVS_MIRROR/$rel" 2>/dev/null || true
+          echo "warning: uploaded ${newrel##*/}, could not rename the local file ${base}" >&2
+        fi
+      fi
       id="$ds"; memdash="-"; [ -n "$mem" ] && { id="$ds/$mem"; memdash="$mem"; }
-      bytes=$(wc -c < "$MVS_MIRROR/$rel")
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ds" "$memdash" "$kind" "$PUT_SHA" "$bytes" "$now" >> "$IMP_TMP/done.tsv"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ds" "$memdash" "$kind" "$sha" "$bytes" "$now" >> "$IMP_TMP/done.tsv"
       uploaded=$((uploaded + 1))
       [ "$JSON" = 1 ] || printf 'uploaded %s\n' "$rel"
     else

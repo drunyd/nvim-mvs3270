@@ -51,7 +51,7 @@ A path is uploadable only if its name is already legal MVS:
 | item | rule |
 |---|---|
 | directory name | valid dataset name: 1–8 chars per qualifier, qualifiers separated by `.`, whole name ≤ 44, uppercase `A–Z 0–9 $ # @` |
-| file inside a directory | member name = the file name **uppercased**; the extension is dropped when that is what makes it legal (`hello.jcl` → `HELLO`). The file is renamed to the member name during the upload, so the folder stays canonical |
+| file inside a directory | member name = the file name **uppercased**; the extension is dropped when that is what makes it legal (`hello.jcl` → `HELLO`). The file is renamed to the member name **after a successful upload** (never before: a failed transfer must not leave an empty or half-moved file), so the folder becomes canonical |
 | file at the root | valid dataset name with at least two qualifiers → sequential dataset |
 | anything else | **unmapped**: shown as `[?]`, never uploaded, nothing is mangled |
 
