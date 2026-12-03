@@ -29,6 +29,8 @@ added without touching the plugin (`docs/CLI.md` §7).
 - `:MvsStatus` — which local files are modified / new / missing.
 - `:MvsSync` — pick the changed files and push them back **in one session**; `:MvsPut` pushes just
   the current file. Saving a mirrored file with `:w` pushes it automatically.
+- `:MvsClone SRC DST` — back up a dataset: allocate the target with the source's DCB, register it,
+  pick which members to copy, push them. One command, one logon.
 - `grep -r`, `git diff`, `rg`, LSP, formatters — everything works, because they are ordinary files.
 
 **General**
@@ -46,7 +48,7 @@ added without touching the plugin (`docs/CLI.md` §7).
 | Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j) |
 
 The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
-[`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (v0.7.0), including the
+[`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (v0.8.0), including the
 project mirror, `recover` and the logon route - and they share the manifest format, so a project
 mirrored on Linux can be pushed from Windows.
 
@@ -59,7 +61,7 @@ Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
 ```lua
 {
   "drunyd/nvim-mvs3270",
-  version = "^0.5",              -- latest tag series; omit it to follow `main`
+  version = "^0.8",              -- latest tag series; omit it to follow `main`
   main = "mvs3270",              -- -> require("mvs3270").setup(opts)
   opts = {},
 }
@@ -72,7 +74,7 @@ first use, keymaps included):
 return {
   {
     "drunyd/nvim-mvs3270",
-    version = "^0.5",            -- 0.5.x = TK5/ISPF + project mirror + recover
+    version = "^0.8",            -- 0.8.x = clone/alloc, PowerShell parity, TK5/ISPF
     main = "mvs3270",
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
@@ -96,6 +98,9 @@ return {
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
       { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
       { "<leader>mC", "<cmd>MvsClone<cr>",   desc = "Copy a dataset to a new qualifier" },
+      { "<leader>mX", "<cmd>MvsDelete<cr>",  desc = "Delete a member" },
+      { "<leader>mO", "<cmd>MvsConsole<cr>", desc = "MVS console command" },
+      { "<leader>mr", "<cmd>MvsReload<cr>",  desc = "Reload .mvs3270" },
       -- the rest
       { "<leader>mt", "<cmd>MvsTso<cr>",     desc = "Run TSO command" },
       { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
@@ -108,7 +113,8 @@ return {
 ```
 
 > **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
-> `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF. Use `^0.5` (or drop `version`).
+> `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
+> logon route; `^0.7` has no `:MvsClone`/`alloc`. Use `^0.8` (or drop `version`).
 
 Developing locally, point lazy at the checkout instead:
 
@@ -148,6 +154,13 @@ Or work on whole datasets as files:
 :w                          " pushes that file back (two-phase, conflict-guarded)
 :MvsStatus                  " what changed locally
 :MvsSync                    " push the selected changed files in one session
+```
+
+And copying a dataset (backup, promtion to another qualifier):
+
+```
+:MvsClone HERC01.PRACTICE.JCL HERC01.PRACTICE.JCL.BACKUP
+                            " allocate like the source -> register -> pick members -> push
 ```
 
 ## Project configuration — `.mvs3270`
@@ -461,10 +474,11 @@ these need `--config`. Exit code `7` means "bulk operation finished with some fa
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
-| `:MvsClone SRC DST` | allocate DST like SRC, register it, copy the picked members, push |
+| `:MvsClone SRC DST` | back up / copy a dataset: allocate DST like SRC, register it, pick members, push |
 
-`mvs alloc <ds>` (shell) catalogues a new PDS/target dataset; the plugin has no command for it
-yet, because creating datasets is a deliberate, rare step.
+`:MvsClone` is the only plugin command that creates something on MVS; it uses `mvs alloc`
+underneath (TSO `ALLOCATE … NEW CATALOG`). For a bare dataset without copying anything, use the
+shell: `mvs alloc HERC01.NEW.PDS --like HERC01.PRACTICE.JCL`.
 | `:MvsConfig` | effective configuration, mirror root and its source |
 | `:MvsReload` | re-read `.mvs3270` |
 | `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
@@ -486,13 +500,16 @@ vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put"
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
 vim.keymap.set("n", "<leader>mC", "<cmd>MvsClone<cr>",  { desc = "MVS: copy a dataset" })
+vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
+vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
+vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })
 
 vim.keymap.set("n", "<leader>mm", "<cmd>MvsMessages<cr>", { desc = "MVS: last messages" })
 vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connection check" })
 vim.keymap.set("n", "<leader>mc", "<cmd>MvsConfig<cr>",   { desc = "MVS: config" })
 ```
 
-Inside a picker (`:MvsExport`, `:MvsSync`):
+Inside a picker (`:MvsExport`, `:MvsSync`, `:MvsClone`):
 
 | key | does |
 |---|---|
