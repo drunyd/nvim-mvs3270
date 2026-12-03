@@ -23,8 +23,12 @@ start without re-discovering it.
 - CLI first (`mvs stage`, `mvs upload`), then the PowerShell port, then the `:MvsUpload` panel as
   a thin view (D9).
 
-Nothing is implemented yet. `mvs alloc` (v0.7.3) is the piece that already exists and that this
-builds on.
+**Implemented (v0.9.0):** `mvs stage` / `mvs upload` (bash) with hold, map, collisions, DCB
+planning and two-phase upload into existing datasets; offline tests in `test/import.sh`.
+
+**Open:** creating a dataset on TK5. TSO rejects the DCB keywords, and a JCL job fails at
+allocation time with its listing purged, so the reason is invisible. Details and the next
+experiments are in `docs/IMPORT.md` section 15.
 
 ## 2. Exporting from libraries with 100+ members
 

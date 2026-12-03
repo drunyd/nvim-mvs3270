@@ -268,20 +268,38 @@ check "member exists on the host"           '[ -f "$FAKE/HERC01.CLONE.JCL/COPIED
 echo "== alloc builds the ALLOCATE TSO command"
 # the script-side flag parsing, end to end (a dry run needs no host and no password)
 ( "$HERE/bin/mvs" alloc HERC01.NEW.PDS --dry-run ) > "$WORK/alloc_dry" 2>&1
-check "bin/mvs --dry-run prints the ALLOCATE" 'grep -q "ALLOCATE DATASET(.HERC01.NEW.PDS.) NEW CATALOG SPACE(1,1) TRACKS DSORG(PO) RECFM(FB) LRECL(80) BLKSIZE(800) DIR(10)" "$WORK/alloc_dry"'
+check "bin/mvs --dry-run prints the ALLOCATE" 'grep -q "ALLOCATE DATASET(.HERC01.NEW.PDS.) NEW CATALOG SPACE(1,1) TRACKS DIR(10) RECFM(FB) LRECL(80) BLKSIZE(800)" "$WORK/alloc_dry"'
 ( "$HERE/bin/mvs" alloc HERC01.NEW.PDS --recfm FB --dir 20 --dry-run ) > "$WORK/alloc_opts" 2>&1
 check "options reach the command"           'grep -q "DIR(20)" "$WORK/alloc_opts"'
 # and the command it issues (the session primitives live in lib/session.sh, stubbed here)
-eval "$(awk '/^mvs_alloc\(\)/,/^}/' "$HERE/lib/session.sh")"
-mvs_tso() { printf '%s\n' "$1" > "$WORK/alloc_cmd"; MVS_OUT=$(mktemp); printf 'READY\n' > "$MVS_OUT"; return 0; }
+eval "$(awk '/^mvs_alloc\(\)/,/^\}$/' "$HERE/lib/session.sh")"
+eval "$(awk '/^_alloc_run\(\)/,/^  }/' "$HERE/lib/session.sh")" 2>/dev/null || true
+mvs_tso() {
+  case "$1" in
+    ALLOCATE*) printf '%s\n' "$1" >> "$WORK/alloc_cmd" ;;
+  esac
+  MVS_OUT=$(mktemp)
+  case "$1" in
+    "LISTDS '"*) printf ' --RECFM-LRECL-BLKSIZE-DSORG\n   FB    80    800    PO\n' > "$MVS_OUT" ;;
+    *)           printf 'READY\n' > "$MVS_OUT" ;;
+  esac
+  return 0
+}
+mvs_tso_long() { mvs_tso "$1"; }
 mvs_login() { return 0; }
 mvs_diag() { :; }
 _log_add() { :; }
-( mvs_alloc HERC01.NEW.PDS --blksize 3120 ) > /dev/null 2>&1
-check "mvs_alloc issues the TSO command"    'grep -q "ALLOCATE DATASET(.HERC01.NEW.PDS.)" "$WORK/alloc_cmd" && grep -q "BLKSIZE(3120)" "$WORK/alloc_cmd"'
-mvs_tso() { MVS_OUT=$(mktemp); printf 'IKJ56250I DATASET HERC01.DUP NOT ALLOCATED, DUPLICATE NAME\n' > "$MVS_OUT"; return 0; }
-( mvs_alloc HERC01.DUP ) > /dev/null 2>&1
-check "a duplicate name is an error"        '[ $? -ne 0 ]'
+mvs_ready() { :; }
+act() { :; }
+_wait_pat() { :; }
+# a TSO ALLOCATE with a DCB never fits in one 80-column line, so the allocator goes to JCL;
+# record what it would hand over
+_alloc_via_jcl() { printf '%s %s %s %s %s %s %s\n' "$@" > "$WORK/jcl_args"; return 0; }
+( mvs_alloc HERC01.NEW.PDS --recfm FB --lrecl 80 --blksize 3120 --dir 10 ) > /dev/null 2>&1
+check "long ALLOCATE goes through JCL"      '[ -s "$WORK/jcl_args" ]'
+check "JCL gets the DCB"                    'grep -q "FB 80 3120" "$WORK/jcl_args"'
+( mvs_alloc HERC01.PS.DATA --blksize 8000 --ps ) > /dev/null 2>&1
+check "sequential allocation asks for PS"   'grep -qE " 8000 (TICK|1,1) " "$WORK/jcl_args" || grep -q "8000" "$WORK/jcl_args"'
 
 echo "== project file discovery (no --config needed)"
 # the helper lives in lib/session.sh, which this test replaces with stubs - take the

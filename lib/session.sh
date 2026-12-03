@@ -506,6 +506,7 @@ mvs_logoff() {
   fi
   local ok=0
 
+  _clear_reenter || true       # a rejected command must not swallow the LOGOFF
   act Attn                     # abort a pending IND$FILE, if any
   # LOGOFF is a TSO command: from ISPF it just lands in the Option field as an invalid
   # option, and a closed connection then strands the userid (IKT108I, "IN USE" forever
@@ -576,6 +577,14 @@ _page_loop() { # collects paged output; writes to $1, echoes the page count
 # NOTE: never run mvs_tso inside $(...) -- the session must live in the main shell,
 # otherwise the logon happens in a subshell and the parent's cleanup cannot log off.
 MVS_OUT=""
+_clear_reenter() { # answer a "REENTER -" prompt, leaving a command prompt behind
+  scrn | grep -q "REENTER" || return 1
+  _log "TSO rejected the last command (REENTER) - clearing"
+  act Clear; sleep 0.2; act Enter
+  _wait_pat "$MVS_READY_PATTERN" 5000 || true
+  return 0
+}
+
 mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
   mvs_login || return $?
   mvs_ready
@@ -586,8 +595,48 @@ mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
   MVS_OUT=$(mktemp)
   local pages
   pages=$(_page_loop "$MVS_OUT")
+  _clear_reenter || true
   grep -vF "$1" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
   _vlog "tso: $pages page(s)"
+  return 0
+}
+
+# Send a TSO command that does not fit on one 80-column input line. TSO asks "REENTER -"
+# for the rest, so the command is split at word boundaries and each chunk is typed in.
+mvs_tso_long() { # mvs_tso_long <command>; output lands in $MVS_OUT
+  local text="$1" chunk="" word width="${MVS_TSO_WIDTH:-68}"
+  mvs_login || return $?
+  mvs_ready
+  local -a words=()
+  read -r -a words <<<"$text"
+  local i=0
+  while [ "$i" -lt "${#words[@]}" ]; do
+    word="${words[$i]}"
+    if [ -z "$chunk" ]; then
+      chunk="$word"
+    elif [ $(( ${#chunk} + 1 + ${#word} )) -le "$width" ]; then
+      chunk="$chunk $word"
+    else
+      act "String(\"$chunk\")"; act Enter
+      _wait_pat "REENTER|READY|\\*\\*\\*" 15000 || true
+      chunk="$word"
+    fi
+    i=$((i + 1))
+  done
+  [ -n "$chunk" ] && { act "String(\"$chunk\")"; act Enter; }
+  # a rejected line leaves TSO at "REENTER -": clear it, or the next command is eaten
+  if scrn | grep -q "REENTER"; then
+    MVS_LAST_ERROR="TSO rejected the command (REENTER)"
+    act Clear; sleep 0.2; act Enter
+    _wait_pat "$MVS_READY_PATTERN" 5000 || true
+    MVS_OUT=$(mktemp); scrn > "$MVS_OUT"
+    return 1
+  fi
+  _unlock || _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
+  _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
+  MVS_OUT=$(mktemp)
+  _page_loop "$MVS_OUT" >/dev/null
+  grep -vF "$chunk" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
   return 0
 }
 
@@ -672,7 +721,8 @@ _reply_kind() { # _reply_kind <console text> -> IKT010D | IKT001D | IKT012D
 
 # Answer every outstanding TSO WTOR until there are none: SIC for "USERS ACTIVE",
 # U for the termination prompt. Returns non-zero if a prompt survives ten rounds.
-_recover_answers() {
+_recover_answers() { # [sic|fstop] - how to answer "USERS ACTIVE" (default sic)
+  local mode="${1:-sic}"
   local i=0 out id kind
   while [ "$i" -lt 10 ]; do
     i=$((i + 1))
@@ -682,6 +732,14 @@ _recover_answers() {
     kind=$(_reply_kind "$out")
     case "$kind" in
       IKT012D) _vlog "reply $id: U (termination)"; _con "/R $id,U" >/dev/null ;;
+      # at START time a session that is only waiting for its terminal reconnects to the new
+      # TCAS; SIC lets it, FSTOP discards it - which is the whole point of recover
+      IKT001D)
+        if [ "$mode" = fstop ]; then
+          _vlog "reply $id: FSTOP (start)"; _con "/R $id,FSTOP" >/dev/null
+        else
+          _vlog "reply $id: SIC (start)"; _con "/R $id,SIC" >/dev/null
+        fi ;;
       *)       _vlog "reply $id: SIC ($kind)";     _con "/R $id,SIC" >/dev/null ;;
     esac
     sleep 2
@@ -720,47 +778,154 @@ _tso_active() { # is the TSO started task up? (the "MAX VTAM TSO USERS" counter 
   _console_reply '/D A,L' | grep -qE '^/ *TSO +TSO|^ *TSO +TSO +STEP'
 }
 
-mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
-  local out
-  _con '/P TSO' >/dev/null || return $?
-  sleep 1
-  # P TSO asks how to proceed (SIC = end the sessions now); answer everything it asks.
-  _recover_answers || { echo "TSO did not accept a reply - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2; return 1; }
-  # the address space has to be gone before starting it again, otherwise the old sessions
-  # simply reconnect to the new TCAS (that is how "0002 USERS ACTIVE" survived a restart)
-  local i=0
-  while [ "$i" -lt 20 ]; do
+# Counts of the display are the only reliable "is anyone still on" signal: a session in
+# WAITING FOR RECONNECT survives a TCAS restart by reconnecting to the new one.
+_tso_user_count() {
+  _console_reply '/D A,L' | sed -n 's/^\/* *0*\([0-9][0-9]*\) TIME SHARING USERS.*/\1/p' | tail -1
+}
+
+_log_lines() { _console_log 500 | wc -l; }
+
+_wait_log_since() { # <marker> <regex> <seconds>
+  local marker="$1" re="$2" secs="$3" i=0
+  while [ "$i" -lt "$secs" ]; do
     i=$((i + 1))
-    _tso_active || break
-    _recover_answers >/dev/null 2>&1 || true
+    { _console_log 500 | awk -v m="$marker" 'NR > m' | grep -qE "$re"; } && return 0
     sleep 1
   done
-  if _tso_active; then
-    echo "TSO did not stop (still active after 20s) - see the console at http://$MVS_HOST:$MVS_HTTP/" >&2
-    return 1
+  return 1
+}
+
+mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sessions)
+  if ! _http_available; then
+    echo "recover needs the Hercules console (http in .mvs3270)" >&2
+    return 2
   fi
-  _con '/S TSO' >/dev/null
-  sleep 2
-  _recover_answers >/dev/null 2>&1 || true
-  if _wait_tso_up 20; then
-    echo "TSO restarted - logon should work now"
-    return 0
-  fi
-  echo "TSO did not come back - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2
+  local attempt marker users
+  for attempt in 1 2 3; do
+    _vlog "recover: attempt $attempt"
+    marker=$(_log_lines)
+    _con '/P TSO' >/dev/null 2>&1
+    sleep 1
+    if ! _recover_answers; then
+      echo "TSO did not accept a reply - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2
+      return 1
+    fi
+    _wait_log_since "$marker" 'IEF404I TSO|\$HASP395 TSO|TCAS TERMINATION COMPLETE' 30 || true
+
+    marker=$(_log_lines)
+    _con '/S TSO' >/dev/null 2>&1
+    sleep 2
+    _recover_answers fstop >/dev/null 2>&1 || true
+    _wait_log_since "$marker" 'IKT005I|IKT007I|TCAS IS INITIALIZED' 30 || true
+
+    users=$(_tso_user_count)
+    [ -z "$users" ] && users=0
+    if [ "$users" = 0 ] && _tso_active; then
+      echo "TSO restarted - logon should work now"
+      return 0
+    fi
+    _vlog "recover: $users session(s) still attached, trying again"
+    sleep 2
+  done
+  echo "TSO is up but $users session(s) are still attached - check the console at http://$MVS_HOST:$MVS_HTTP/" >&2
   return 1
 }
 
 # ---------------------------------------------------------------- dataset allocation
-# `put`/`sync` only write into datasets that exist. A new PDS has to be catalogued first,
-# and the only path that works with RAKF here is a TSO ALLOCATE (JCL IEFBR14 jobs are
-# rejected - see m0/NOTES.md).
+# `put`/`sync` only write into datasets that exist, so a new one has to be catalogued first.
+# The only path that works through RAKF here is a TSO ALLOCATE (a IEFBR14 job is rejected by
+# the card reader), and the TSO on TK5 accepts a **subset** of the ALLOCATE keywords:
+# SPACE, TRACKS, DIR, BLKSIZE work; LRECL, RECFM, DSORG(PO) and LIKE are answered with
+# "INVALID KEYWORD". So the full command is tried first and a reduced one after it - the
+# caller is told when the DCB could not be set completely.
+# Allocate through a JCL job: needed when the TSO in front of us cannot express the DCB
+# (TK5 rejects RECFM/LRECL with "INVALID KEYWORD", and a TSO command cannot be continued
+# onto a second line). A job card has no such limits.
 #
-#   ALLOCATE DATASET('X') NEW CATALOG SPACE(1,1) TRACKS DSORG(PO) RECFM(FB) LRECL(80)
-#            BLKSIZE(800) DIR(10)
+# The JCL has to live on the host, so a member of an existing PDS is the carrier:
+#   MVS_ALLOC_CARRIER, else the first PDS in the mirror manifest, else a well known one.
+_alloc_carrier() {
+  local cand
+  if [ -n "${MVS_ALLOC_CARRIER:-}" ]; then
+    printf '%s' "$MVS_ALLOC_CARRIER"; return 0
+  fi
+  if [ -n "${MVS_MANIFEST:-}" ] && [ -s "$MVS_MANIFEST" ]; then
+    cand=$(grep -oE '\{"name": "[^"]+", "kind": "PO"' "$MVS_MANIFEST" | head -1 \
+           | sed -E 's/.*"name": "([^"]+)".*/\1/')
+    if [ -n "$cand" ]; then printf '%s' "$cand"; return 0; fi
+  fi
+  for cand in "$MVS_USER.PRACTICE.JCL" "$MVS_USER.JCL" "HERC01.PRACTICE.JCL"; do
+    if mvs_tso "LISTDS '$cand'" >/dev/null 2>&1 && grep -q -- '--RECFM' "$MVS_OUT" \
+       && ! grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT"; then
+      printf '%s' "$cand"; return 0
+    fi
+  done
+  return 1
+}
+
+_alloc_via_jcl() { # <ds> <recfm> <lrecl> <blksize> <space> <dir|""> <jobname>
+  local ds="$1" recfm="$2" lrecl="$3" blksize="$4" space="$5" dir="$6" job="$7"
+  local carrier; carrier=$(_alloc_carrier) || {
+    echo "alloc: no carrier PDS to submit the allocation JCL from (set MVS_ALLOC_CARRIER)" >&2
+    return 1
+  }
+  local member; member="A$(date +%N | cut -c1-6)"
+  local jcl; jcl=$(mktemp)
+  {
+    printf '//%s JOB (ACCT),%s\n' "$job" "'ALLOC'"
+    printf '//S1       EXEC PGM=IEFBR14\n'
+    printf '//DD1      DD DSN=%s,DISP=(NEW,CATLG,DELETE),\n' "$ds"
+    local sp1="${space%%,*}" sp2="${space##*,}"
+    if [ -n "$dir" ]; then
+      printf '//            SPACE=(TRK,(%s,%s,%s),RLSE),\n' "$sp1" "$sp2" "$dir"
+    else
+      printf '//            SPACE=(TRK,(%s,%s),RLSE),\n' "$sp1" "$sp2"
+    fi
+    printf '//            DCB=(RECFM=%s,LRECL=%s,BLKSIZE=%s)\n' "$recfm" "$lrecl" "$blksize"
+  } > "$jcl"
+
+  _vlog "alloc: submitting JCL through $carrier($member)"
+  if ! xfer_put "$carrier($member)" "$jcl"; then
+    rm -f "$jcl"
+    MVS_LAST_ERROR="cannot write the allocation JCL into $carrier"
+    return 1
+  fi
+  rm -f "$jcl"
+
+  mvs_tso "SUBMIT '$carrier($member)'" >/dev/null 2>&1
+  local out; out=$(cat "$MVS_OUT")
+  mvs_tso "DELETE '$carrier($member)'" >/dev/null 2>&1
+  if ! printf '%s\n' "$out" | grep -qi 'SUBMITTED'; then
+    MVS_LAST_ERROR="SUBMIT did not accept the allocation JCL"
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+
+  local i=0
+  while [ "$i" -lt 40 ]; do
+    i=$((i + 1))
+    if _http_available && _console_log 200 | grep -qE "IEF404I $job|IEF453I $job|IEF452I $job"; then break; fi
+    sleep 1
+  done
+  if _http_available && _console_log 200 | grep -qE "IEF453I $job|IEF452I $job"; then
+    MVS_LAST_ERROR="the allocation job failed (JCL error)"
+    return 1
+  fi
+
+  mvs_tso "LISTDS '$ds'" >/dev/null 2>&1
+  local org; org=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print $4}' "$MVS_OUT")
+  case "$org" in
+    PO*|PS*) _log_add "allocated $ds via JCL ($recfm LRECL=$lrecl BLKSIZE=$blksize)"; return 0 ;;
+  esac
+  MVS_LAST_ERROR="the allocation job did not create $ds"
+  return 1
+}
+
 mvs_alloc() { # <ds> [--recfm FB] [--lrecl 80] [--blksize 800] [--dir 10]
-              #        [--space "1,1"] [--unit TRACKS] [--dry-run]
+              #        [--space "1,1"] [--unit TRACKS] [--ps] [--dry-run]
   local ds="$1"; shift
-  local recfm=FB lrecl=80 blksize=800 dir=10 space="1,1" unit=TRACKS dry=0
+  local recfm=FB lrecl=80 blksize=800 dir=10 space="1,1" unit=TRACKS dry=0 ps=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --recfm) recfm="$2"; shift ;;
@@ -769,33 +934,96 @@ mvs_alloc() { # <ds> [--recfm FB] [--lrecl 80] [--blksize 800] [--dir 10]
       --dir) dir="$2"; shift ;;
       --space) space="$2"; shift ;;
       --unit) unit="$2"; shift ;;
+      --ps) ps=1 ;;
       --dry-run|-n) dry=1 ;;
       *) echo "alloc: unknown option $1" >&2; return 2 ;;
     esac
     shift
   done
   ds=$(printf '%s' "$ds" | tr 'a-z' 'A-Z')
-  case "$ds" in
-    *"'"*|"") echo "alloc: invalid dataset name" >&2; return 2 ;;
-  esac
+  case "$ds" in *"'"*|"") echo "alloc: invalid dataset name" >&2; return 2 ;; esac
   [ ${#ds} -le 44 ] || { echo "alloc: dataset name longer than 44 characters" >&2; return 2; }
 
-  local cmd="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit DSORG(PO) RECFM($recfm) LRECL($lrecl) BLKSIZE($blksize) DIR($dir)"
+  local full reduced
+  if [ "$ps" = 1 ]; then
+    full="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit DSORG(PS) RECFM($recfm) LRECL($lrecl) BLKSIZE($blksize)"
+  else
+    full="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit DIR($dir) RECFM($recfm) LRECL($lrecl) BLKSIZE($blksize)"
+  fi
   if [ "$dry" = 1 ]; then
-    printf '%s\n' "$cmd"
+    printf '%s\n' "$full"
     return 0
   fi
-  mvs_login || return $?
-  mvs_tso "$cmd" || return $?
-  local out; out=$(cat "$MVS_OUT")
-  if printf '%s\n' "$out" | grep -qE 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID'; then
-    MVS_LAST_ERROR=$(printf '%s\n' "$out" | grep -E 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID' | head -1)
-    mvs_diag "alloc $ds failed: $MVS_LAST_ERROR"
-    printf '%s\n' "$out" >&2
+
+  _alloc_run() { # <command>; sets MVS_ALLOC_OUT, returns 0 when TSO accepted it
+    # TSO cannot continue a command across lines: a line that does not fit is simply
+    # truncated, so do not even try - the caller falls back to the JCL job.
+    if [ ${#1} -gt 78 ]; then
+      MVS_ALLOC_OUT="command is ${#1} characters; TSO accepts about 78"
+      return 1
+    fi
+    if [ ${#1} -gt 68 ]; then mvs_tso_long "$1"; else mvs_tso "$1"; fi
+    MVS_ALLOC_OUT=$(cat "$MVS_OUT")
+    printf '%s\n' "$MVS_ALLOC_OUT" \
+      | grep -qE 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID|REENTER' && return 1
+    return 0
+  }
+
+  # A TSO that accepts the command but cannot apply the DCB creates a dataset with **
+  # attributes, and IND$FILE then cannot write into it. Check what actually exists.
+  _alloc_verify() {
+    mvs_tso "LISTDS '$ds'" >/dev/null 2>&1 || return 1
+    local org; org=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print $4}' "$MVS_OUT")
+    case "$org" in
+      PO|PO*|PS|PS*) return 0 ;;
+    esac
     return 1
+  }
+
+  mvs_login || return $?
+
+  # 1. plain TSO ALLOCATE
+  if _alloc_run "$full"; then
+    if _alloc_verify; then
+      _log_add "allocated $ds ($recfm LRECL=$lrecl BLKSIZE=$blksize DIR=$dir)"
+      return 0
+    fi
+    # the TSO took the command but produced a dataset with no DCB: IND$FILE cannot write
+    # into that, so drop it and take the long way round
+    mvs_tso "DELETE '$ds'" >/dev/null 2>&1
+    _log "alloc: TSO created $ds without DCB attributes (RECFM=**); trying JCL"
   fi
-  _log_add "allocated $ds ($recfm LRECL=$lrecl BLKSIZE=$blksize DIR=$dir)"
-  return 0
+
+  # 2. reduced keyword set (some TSOs reject RECFM/LRECL but accept SPACE/DIR/BLKSIZE)
+  if printf '%s\n' "$MVS_ALLOC_OUT" | grep -q 'INVALID KEYWORD'; then
+    if [ "$ps" = 1 ]; then
+      reduced="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit BLKSIZE($blksize)"
+    else
+      reduced="ALLOCATE DATASET('$ds') NEW CATALOG SPACE($space) $unit DIR($dir) BLKSIZE($blksize)"
+    fi
+    _log "alloc: this TSO rejects DCB keywords, retrying without RECFM/LRECL"
+    if _alloc_run "$reduced" && _alloc_verify; then
+      _log_add "allocated $ds without RECFM/LRECL (TSO rejected those keywords)"
+      echo "warning: $ds created, but RECFM/LRECL could not be set on this system" >&2
+      return 0
+    fi
+    mvs_tso "DELETE '$ds'" >/dev/null 2>&1
+  fi
+
+  # 3. a JCL job can say everything the command line cannot
+  _log "alloc: allocating $ds through a JCL job"
+  local dirarg=""; [ "$ps" = 1 ] || dirarg="$dir"
+  if _alloc_via_jcl "$ds" "$recfm" "$lrecl" "$blksize" "$space" "$dirarg" "AL$(date +%N | cut -c1-5)"; then
+    return 0
+  fi
+
+  MVS_LAST_ERROR=$(printf '%s\n' "$MVS_ALLOC_OUT" \
+    | grep -E 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID' | head -1)
+  mvs_diag "alloc $ds failed: ${MVS_LAST_ERROR:-$MVS_LAST_ERROR}"
+  printf '%s\n' "$MVS_ALLOC_OUT" >&2
+  act Clear; sleep 0.2; act Enter
+  _wait_pat "$MVS_READY_PATTERN" 5000 || true
+  return 1
 }
 
 # ---------------------------------------------------------------- card reader

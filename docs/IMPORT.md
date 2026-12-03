@@ -1,6 +1,7 @@
 # Importing local files (install material) onto MVS
 
-**Status: agreed design, nothing implemented yet.** Decisions D1–D9 were taken in the design
+**Status: phase 1 implemented (bash `mvs stage` / `mvs upload`); dataset creation is still
+blocked on TK5 - see section 15.** Decisions D1–D9 were taken in the design
 discussion of 2026-12-03; D2 was simplified the same day: **there is only one folder** — the
 project mirror.
 
@@ -242,6 +243,33 @@ dataset, one held file, one unmapped file; verify with `LISTDS`/`LISTC` and `mvs
 3. **`:MvsUpload` panel** as a thin view over `stage`/`upload` (`lua/mvs3270/picker.lua` gains a
    list-with-states variant).
 4. Polish: bulk suggestions, DCB editor, `--keep-going`.
+
+## 15. Implementation status and live findings
+
+Implemented (bash): `lib/import.sh`, commands `mvs stage` / `mvs upload`, offline tests in
+`test/import.sh` (36 assertions against a fake host, part of `test/run-offline.sh`).
+
+Working and verified live on TK5:
+
+- scan -> plan -> upload into **existing** datasets (two-phase per member, backup, manifest
+  updated, `status` shows them as clean afterwards);
+- strict naming with suggestions, `.mvs-hold`, `.mvs-map` (`path = TARGET(MEMBER)` and
+  `dcb DS = ...`), collisions, binary refusal, `--select`, `--dry-run`, `--to`.
+
+**Not working: creating a dataset on TK5.** Findings from the live system:
+
+| attempt | result |
+|---|---|
+| `ALLOCATE ... RECFM(FB)` / `LRECL(80)` / `LIKE(...)` / `DSORG(PO)` | `INVALID KEYWORD` - this TSO accepts only `SPACE`, `TRACKS`, `DIR`, `BLKSIZE` |
+| `ALLOCATE ... DIR(10) BLKSIZE(3120)` | accepted, but the dataset comes out with `RECFM=**` and IND$FILE cannot write into it |
+| a longer ALLOCATE | does not fit the 78-character command line, and TSO cannot continue a command, so the tail is executed as a second (invalid) command |
+| JCL job with `IEFBR14` + `DD DISP=(NEW,CATLG)` | `IEF453I JOB FAILED` (allocation fails at execution time); TK5 purges the listing immediately, so the reason is not visible |
+| the same job with only `EXEC` and no DD | runs fine - submitting jobs as HERC01 works, and `CLASS=A` is accepted |
+
+Next step for creation: get the allocation error out of the job (submit with `TYPRUN=HOLD` and
+read it with `OUTPUT`, or find the unit/volume TK5 batch needs for NEW datasets). Until then
+`upload` stops with a clear message when a dataset would have to be created; the workaround is to
+create the dataset once by hand (ISPF 3.2) and re-run `upload`.
 
 ## 14. Settled and deferred
 

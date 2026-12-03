@@ -6,6 +6,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 . "$HERE/lib/session.sh"
 . "$HERE/lib/mirror.sh"
+. "$HERE/lib/import.sh"
 
 PROG=${0##*/}
 _log_file_init "$@"
@@ -34,6 +35,10 @@ commands:
                           out of future exports. Nothing is deleted on the host.
   which <path>            which MVS name does this mirror file belong to?
   put <path> [--force]    upload one mirror file back (module of "save = push")
+  stage                   show the upload plan for the mirror folder: which files would go,
+                          to which dataset, which datasets would be created
+  upload                  push the local files (and create the datasets they need)
+                            --select/--exclude, --to DIR, --dry-run, --force
   status                  local vs manifest: clean / modified / missing / new
   sync                    push every changed file back (one session). options:
                             --select/--exclude, --force, --remote, --dry-run
@@ -124,7 +129,7 @@ record_exit() {
     echo "details: $PROG log" >&2
   fi
 }
-cleanup() { record_exit; _mf_cleanup_tmp; _sel_free; mvs_logoff; session_stop; }
+cleanup() { record_exit; _mf_cleanup_tmp; _sel_free; _imp_cleanup; mvs_logoff; session_stop; }
 trap cleanup EXIT INT TERM
 
 # ------------------------------------------------------------------ commands
@@ -426,6 +431,8 @@ case "$CMD" in
   export)   cmd_export "${ARGS[@]}" ;;
   status)   cmd_status "${ARGS[@]}" ;;
   forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
+  stage)    cmd_stage "${ARGS[@]}" ;;
+  upload)   cmd_upload "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[0]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;
