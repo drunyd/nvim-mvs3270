@@ -13,6 +13,10 @@ local sync_cli   -- forward declaration (defined after the project loader)
 
 local M = {}
 
+-- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
+-- tell an old checkout apart from a broken install ("E492: not an editor command").
+M.version = "0.8.2"
+
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
 M.resolved = { cmd = nil, label = nil }   -- the CLI command actually used
@@ -60,6 +64,7 @@ end
 --- Show the effective configuration and where it came from.
 function M.show_config()
   local rows = {
+    ("plugin     : %s"):format(M.version),
     ("cli        : %s"):format(M.resolved.label or (M.config.cli_path or "auto")),
     ("cli kind   : %s"):format(M.config.cli_kind or "auto"),
     ("emulator   : %s"):format(M.config.emulator or "s3270"),

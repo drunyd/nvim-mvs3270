@@ -23,8 +23,8 @@ end, { desc = "Re-read .mvs3270 and reconnect settings" })
 vim.api.nvim_create_user_command("MvsHealth", function()
   ensure_setup().health(function(res, err)
     if not res then return m().notify("health: " .. tostring(err), vim.log.levels.ERROR) end
-    m().notify(("%s@%s:%s model %s: %s (%dms)"):format(
-      res.user, res.host, res.port, res.model, res.status, res.ms))
+    m().notify(("%s@%s:%s model %s: %s (%dms) [plugin %s]"):format(
+      res.user, res.host, res.port, res.model, res.status, res.ms, m().version))
   end)
 end, { desc = "Check the MVS connection/logon" })
 
