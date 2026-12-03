@@ -166,6 +166,14 @@ One platform difference worth knowing: on Windows the emulator is `s3270.exe`/`w
 started with `Start-Process -WindowStyle Hidden`; the session logic above it is the same
 code that runs on Linux.
 
+## 5.8 Line endings
+
+`s3270.exe` may write **CRLF** into a downloaded file, and Neovim then saves it as `dos`
+fileformat. Nothing breaks: uploads strip CR (`Cr=remove`), and hashes are computed over the
+LF-normalised content on both sides (`docs/CLI.md` §4.9). If an older checkout wrote CRLF
+hashes into a manifest, `mvs export` once refreshes them - files whose content did not change
+are reported as "same" and not re-downloaded.
+
 ## 6. Windows-specific notes
 
 - **Line endings.** `mvs.ps1` normalises everything to LF before hashing or uploading (IND$FILE can

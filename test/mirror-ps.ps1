@@ -212,6 +212,36 @@ Check 'export does not bring it back' (-not (Test-Path (Join-Path $proj 'mvs/HER
 Check 'host copy untouched'     ((Get-ChildItem (Join-Path $fake 'HERC01.TEST.COBOL') -File).Count -eq $before)
 Check 'ignored list survives export' ((Get-Content (Join-Path $proj 'mvs/.mvs-mirror.json') -Raw) -match '"ignored": "HERC01.TEST.COBOL"')
 
+Write-Output '== CRLF in the local file (what a Windows emulator/editor produces)'
+# s3270.exe on Windows may hand us CRLF line endings, and an editor may write them back.
+# The manifest hash is the LF-normalised content, so neither may look like a change.
+function Transfer-Get([string]$spec, [string]$local) {
+    $p = Get-FakePath $spec
+    if (-not (Test-Path $p)) { throw "no such member: $spec" }
+    $text = ([IO.File]::ReadAllText($p)) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($local, ($text -replace "`n", "`r`n"))
+}
+function Transfer-Put([string]$spec, [string]$local) {
+    $p = Get-FakePath $spec
+    $dir = Split-Path $p -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $text = ([IO.File]::ReadAllText($local)) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($p, $text)
+}
+
+Remove-Item -Recurse -Force (Join-Path $proj 'mvs')
+Invoke-Export 'HERC01.PRACTICE.*' '' '' '' $false $false | Out-Null
+$crlfFile = Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/FIRST'
+Check 'downloaded file has CRLF'   (([IO.File]::ReadAllText($crlfFile)).Contains("`r"))
+$st2 = (Invoke-MirrorStatus $false) -join "`n"
+Check 'CRLF is not a modification' ($st2 -match '0 modified')
+Add-Content -Path $crlfFile -Value '// EDITED ON WINDOWS'
+$r2 = $null
+try { $r2 = Send-FileGuarded 'HERC01.PRACTICE.JCL(FIRST)' $crlfFile (Find-ManifestFile 'HERC01.PRACTICE.JCL/FIRST').Sha $false $true }
+catch { Write-Output ('  (put failed: ' + $_.Exception.Message + ')') }
+Check 'put verifies a CRLF local file' ($null -ne $r2)
+Check 'host copy keeps the edit' (([IO.File]::ReadAllText((Join-Path $fake 'HERC01.PRACTICE.JCL/FIRST'))).Contains('EDITED ON WINDOWS'))
+
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Output ''
 Write-Output ("{0} passed, {1} failed" -f $script:count, $script:failed)

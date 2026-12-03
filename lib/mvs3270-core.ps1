@@ -558,7 +558,9 @@ function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bo
             try { $verify = Get-RemoteHash $tempSpec } catch { $verify = $null }
             if ($verify -ne $localHash) {
                 try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $tempSpec) } catch { }
-                throw (New-MvsError ("two-phase write failed: uploaded copy does not match {0}" -f $file) 5)
+                Add-Log ("verify failed: local={0} remote={1} (member {2})" -f $localHash, $verify, $tempSpec)
+                throw (New-MvsError ("two-phase write failed: uploaded copy does not match {0} (local {1}, remote {2})" -f `
+                    $file, $localHash.Substring(0, 12), $verify.Substring(0, 12)) 5)
             }
             if ($hasRemote) {
                 $r = Invoke-TsoCommand ("RENAME '{0}' '{1}({2})'" -f $spec, $ds, $bakMember)
@@ -698,8 +700,22 @@ function Get-RemoteHash([string]$spec) {
     } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
 }
 
+# The hash convention is the sha256 of the LF-normalised content - the same thing the
+# bash side hashes (its files are LF) and the plugin computes for a buffer. s3270.exe on
+# Windows can hand us CRLF and an editor can write it back, so hashing raw bytes made a
+# perfectly good two-phase write fail its own verify ("uploaded copy does not match").
 function Get-LocalHash([string]$path) {
-    return (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLowerInvariant()
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $hasCr = $false
+    foreach ($b in $bytes) { if ($b -eq 13) { $hasCr = $true; break } }
+    if ($hasCr) {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+        $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+        $bytes = [Text.Encoding]::GetEncoding(28591).GetBytes($text)
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
 }
 
 # ------------------------------------------------------------------ console (8038, optional)

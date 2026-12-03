@@ -379,6 +379,18 @@ screen poll with a cap. Fixed `sleep`s are the difference between 14–23 s and 
 | `Receive` needs `Exist=replace` when the local file already exists | else `Transfer(): File exists` |
 | After a timed-out transfer the session is mid-DDM; `Attn` then `Clear` before `LOGOFF` | else the device stays attached and the userid is stranded |
 
+## 4.9 Hash convention
+
+Every hash in this interface (manifest, `hash`, `--expect-hash`, the plugin's conflict guard)
+is the **sha256 of the LF-normalised content**: CRLF and lone CR are converted to LF before
+hashing, and nothing else is changed.
+
+That is why the two implementations agree although the bash side sees LF files only: s3270 on
+Windows can write CRLF into the downloaded file, and an editor may write it back, but the
+upload itself strips CR (`Cr=remove`), so the host content is identical. Hashing raw bytes on
+one platform and normalised bytes on the other turned a good two-phase write into
+"uploaded copy does not match" (v0.7.2).
+
 ## 5. JSON output schemas
 
 ```jsonc
