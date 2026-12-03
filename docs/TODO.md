@@ -26,9 +26,11 @@ start without re-discovering it.
 **Implemented (v0.9.0):** `mvs stage` / `mvs upload` (bash) with hold, map, collisions, DCB
 planning and two-phase upload into existing datasets; offline tests in `test/import.sh`.
 
-**Open:** creating a dataset on TK5. TSO rejects the DCB keywords, and a JCL job fails at
-allocation time with its listing purged, so the reason is invisible. Details and the next
-experiments are in `docs/IMPORT.md` section 15.
+**Working (v0.9.1):** dataset creation, via a JCL job with `VOL=REF` (batch has no default
+volume - that was the whole problem). Verified live: 3 datasets created and 4 files uploaded in
+one `mvs upload`. Details in `docs/IMPORT.md` section 15.
+
+**Next:** the PowerShell port of `stage`/`upload`, then the `:MvsUpload` panel.
 
 ## 2. Exporting from libraries with 100+ members
 

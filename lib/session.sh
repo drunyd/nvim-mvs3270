@@ -850,10 +850,18 @@ _alloc_carrier() {
   if [ -n "${MVS_ALLOC_CARRIER:-}" ]; then
     printf '%s' "$MVS_ALLOC_CARRIER"; return 0
   fi
+  # a PDS from the mirror manifest, if it still exists (it may have been deleted on the host)
   if [ -n "${MVS_MANIFEST:-}" ] && [ -s "$MVS_MANIFEST" ]; then
-    cand=$(grep -oE '\{"name": "[^"]+", "kind": "PO"' "$MVS_MANIFEST" | head -1 \
-           | sed -E 's/.*"name": "([^"]+)".*/\1/')
-    if [ -n "$cand" ]; then printf '%s' "$cand"; return 0; fi
+    local name
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      if mvs_tso "LISTDS '$name'" >/dev/null 2>&1 && grep -q -- '--RECFM' "$MVS_OUT" \
+         && ! grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT"; then
+        printf '%s' "$name"
+        return 0
+      fi
+    done <<<"$(grep -oE '\{"name": "[^"]+", "kind": "PO"' "$MVS_MANIFEST" \
+                | sed -E 's/.*"name": "([^"]+)".*/\1/' | head -5)"
   fi
   for cand in "$MVS_USER.PRACTICE.JCL" "$MVS_USER.JCL" "HERC01.PRACTICE.JCL"; do
     if mvs_tso "LISTDS '$cand'" >/dev/null 2>&1 && grep -q -- '--RECFM' "$MVS_OUT" \
@@ -871,11 +879,15 @@ _alloc_via_jcl() { # <ds> <recfm> <lrecl> <blksize> <space> <dir|""> <jobname>
     return 1
   }
   local member; member="A$(date +%N | cut -c1-6)"
+  # a batch job has no default volume, so a NEW dataset needs an explicit one:
+  # VOL=REF=<an existing dataset> puts it on the same volume, which is what we want anyway
+  local volref="${MVS_ALLOC_VOLREF:-$carrier}"
   local jcl; jcl=$(mktemp)
   {
     printf '//%s JOB (ACCT),%s\n' "$job" "'ALLOC'"
     printf '//S1       EXEC PGM=IEFBR14\n'
     printf '//DD1      DD DSN=%s,DISP=(NEW,CATLG,DELETE),\n' "$ds"
+    printf '//            VOL=REF=%s,\n' "$volref"
     local sp1="${space%%,*}" sp2="${space##*,}"
     if [ -n "$dir" ]; then
       printf '//            SPACE=(TRK,(%s,%s,%s),RLSE),\n' "$sp1" "$sp2" "$dir"
@@ -914,10 +926,12 @@ _alloc_via_jcl() { # <ds> <recfm> <lrecl> <blksize> <space> <dir|""> <jobname>
   fi
 
   mvs_tso "LISTDS '$ds'" >/dev/null 2>&1
-  local org; org=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print $4}' "$MVS_OUT")
-  case "$org" in
-    PO*|PS*) _log_add "allocated $ds via JCL ($recfm LRECL=$lrecl BLKSIZE=$blksize)"; return 0 ;;
-  esac
+  local attrs; attrs=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print}' "$MVS_OUT")
+  # a PS dataset that was never written reports DSORG=** - RECFM is the field to trust
+  if printf '%s\n' "$attrs" | grep -qE '^ *[A-Z]' && ! printf '%s\n' "$attrs" | grep -qE '^ *\*\*'; then
+    _log_add "allocated $ds via JCL ($recfm LRECL=$lrecl BLKSIZE=$blksize)"
+    return 0
+  fi
   MVS_LAST_ERROR="the allocation job did not create $ds"
   return 1
 }
@@ -973,11 +987,13 @@ mvs_alloc() { # <ds> [--recfm FB] [--lrecl 80] [--blksize 800] [--dir 10]
   # attributes, and IND$FILE then cannot write into it. Check what actually exists.
   _alloc_verify() {
     mvs_tso "LISTDS '$ds'" >/dev/null 2>&1 || return 1
-    local org; org=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print $4}' "$MVS_OUT")
-    case "$org" in
-      PO|PO*|PS|PS*) return 0 ;;
-    esac
-    return 1
+    grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT" && return 1
+    local attrs; attrs=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print}' "$MVS_OUT")
+    # DSORG may still be ** for a dataset that was never opened; RECFM is what matters
+    # (a dataset created without a DCB reports ** for every field)
+    printf '%s\n' "$attrs" | grep -qE '^ *[A-Z]' || return 1
+    printf '%s\n' "$attrs" | grep -qE '^ *\*\*' && return 1
+    return 0
   }
 
   mvs_login || return $?

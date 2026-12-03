@@ -245,7 +245,9 @@ _imp_plan_local() {
 # Fills in whether each dataset exists (and with which DCB) for the rows that would be written.
 _imp_plan_host() {
   local ds_cache="$IMP_TMP/ds.tsv"; : > "$ds_cache"
-  awk -F'\t' '$5 == "upload" || $5 == "modified" { print $2 "\t" $4 }' "$IMP_PLAN" | sort -u > "$IMP_TMP/datasets.tsv"
+  # every dataset any row points at, including the ones the manifest calls synced: the
+  # dataset may have been deleted on the host since, and then the files are not synced
+  awk -F'\t' '$2 != "-" && $2 != "" { print $2 "\t" $4 }' "$IMP_PLAN" | sort -u > "$IMP_TMP/datasets.tsv"
 
   local ds kind dskind existing dcb hrec hlre hblk
   while IFS=$'\t' read -r ds kind; do
@@ -275,6 +277,10 @@ _imp_plan_host() {
       dstate=$(awk -F'\t' -v d="$ds" '$1 == d { print $3; exit }' "$ds_cache")
       ddcb=$(awk -F'\t' -v d="$ds" '$1 == d { print $4; exit }' "$ds_cache")
       [ -n "$dstate" ] || dstate="-"
+      # "synced" is only true while the dataset exists on the host
+      if [ "$state" = synced ] && [ "$dstate" = create ]; then
+        state=upload; note="dataset is gone from the host"
+      fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$rel" "$(_imp_dash "$ds")" "$(_imp_dash "$mem")" "$kind" "$state" \

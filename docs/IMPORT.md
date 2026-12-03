@@ -249,27 +249,44 @@ dataset, one held file, one unmapped file; verify with `LISTDS`/`LISTC` and `mvs
 Implemented (bash): `lib/import.sh`, commands `mvs stage` / `mvs upload`, offline tests in
 `test/import.sh` (36 assertions against a fake host, part of `test/run-offline.sh`).
 
-Working and verified live on TK5:
+Verified live on TK5, end to end:
 
-- scan -> plan -> upload into **existing** datasets (two-phase per member, backup, manifest
-  updated, `status` shows them as clean afterwards);
+- scan -> plan -> **create the missing datasets** -> two-phase upload per member -> manifest
+  updated (`status` shows the files as clean afterwards);
 - strict naming with suggestions, `.mvs-hold`, `.mvs-map` (`path = TARGET(MEMBER)` and
-  `dcb DS = ...`), collisions, binary refusal, `--select`, `--dry-run`, `--to`.
+  `dcb DS = ...`), collisions, binary refusal, `--select`, `--dry-run`, `--to`;
+- a dataset deleted on the host makes its files `upload` again instead of `synced`.
 
-**Not working: creating a dataset on TK5.** Findings from the live system:
+### How dataset creation works now
+
+TSO cannot do it here, and that is not a TK5 quirk - it is how the interface works:
 
 | attempt | result |
 |---|---|
-| `ALLOCATE ... RECFM(FB)` / `LRECL(80)` / `LIKE(...)` / `DSORG(PO)` | `INVALID KEYWORD` - this TSO accepts only `SPACE`, `TRACKS`, `DIR`, `BLKSIZE` |
+| `ALLOCATE ... RECFM(FB)` / `LRECL(80)` / `LIKE(...)` / `DSORG(PO)` on TK5 | `INVALID KEYWORD` - that TSO accepts only `SPACE`, `TRACKS`, `DIR`, `BLKSIZE` |
 | `ALLOCATE ... DIR(10) BLKSIZE(3120)` | accepted, but the dataset comes out with `RECFM=**` and IND$FILE cannot write into it |
-| a longer ALLOCATE | does not fit the 78-character command line, and TSO cannot continue a command, so the tail is executed as a second (invalid) command |
-| JCL job with `IEFBR14` + `DD DISP=(NEW,CATLG)` | `IEF453I JOB FAILED` (allocation fails at execution time); TK5 purges the listing immediately, so the reason is not visible |
-| the same job with only `EXEC` and no DD | runs fine - submitting jobs as HERC01 works, and `CLASS=A` is accepted |
+| any ALLOCATE with a DCB | does not fit the ~78-character command line, and TSO cannot continue a command (a trailing `+` or a second line are taken as new commands) |
+| **JCL job with `IEFBR14` + `VOL=REF=<existing ds>`** | **works**: correct DCB, on the reference volume, writable |
 
-Next step for creation: get the allocation error out of the job (submit with `TYPRUN=HOLD` and
-read it with `OUTPUT`, or find the unit/volume TK5 batch needs for NEW datasets). Until then
-`upload` stops with a clear message when a dataset would have to be created; the workaround is to
-create the dataset once by hand (ISPF 3.2) and re-run `upload`.
+The missing piece was the volume: a batch job has **no default unit/volume**, so a `NEW` dataset
+without `VOL=REF` dies at allocation time (`IEF453I`, listing purged immediately, which is why it
+looked unexplainable). `VOL=REF` also puts the new dataset on the same volume as the carrier,
+which is what you want anyway.
+
+So `mvs alloc` is layered:
+
+1. a plain TSO `ALLOCATE` - works on a system whose TSO accepts the DCB keywords and whose
+   command fits (short names, model 5 terminal);
+2. a reduced `ALLOCATE` (`SPACE`/`DIR`/`BLKSIZE`) - for a TSO like TK5's, then verified;
+3. **a JCL job** - the reliable path: write the JCL as a member of a *carrier* PDS, `SUBMIT`,
+   wait for the job's `IEF404I`, `DELETE` the member, verify with `LISTDS`.
+
+The carrier is, in order: `MVS_ALLOC_CARRIER` (env or `.mvs3270`), the first PDS of the mirror
+manifest that still exists, or `HERC01.PRACTICE.JCL` / `<user>.PRACTICE.JCL` / `<user>.JCL`.
+`MVS_ALLOC_VOLREF` overrides the volume reference (default: the carrier's own dataset).
+
+Every attempt is verified with `LISTDS` (a dataset with `RECFM=**` is considered a failure and is
+deleted), so a "successful" TSO command that produced something unusable never reaches the upload.
 
 ## 14. Settled and deferred
 
