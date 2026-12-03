@@ -21,6 +21,13 @@ fake_attrs() { local f="$FAKE/$1.attrs"; [ -f "$f" ] && cat "$f" || echo "FB 80 
 mvs_tso() {   # LISTDS / RENAME / DELETE / ALLOCATE
   local cmd="$1" out; out=$(mktemp)
   case "$cmd" in
+    "LISTC LEVEL("*)
+      { local d
+        for d in "$FAKE"/*; do
+          [ -e "$d" ] || continue
+          case "$d" in *.attrs) continue ;; esac
+          printf ' NONVSAM ---------------------------------------- %s\n' "${d##*/}"
+        done; } > "$out" ;;
     "LISTDS '"*)
       local ds="${cmd#LISTDS \'}"; ds="${ds%%\'*}"
       if [ -e "$FAKE/$ds" ] || [ -d "$FAKE/$ds" ]; then
@@ -250,6 +257,27 @@ rm -f "$FAKE/HERC01.NEW.JCL/TWO2"
 ( cmd_upload --select HERC01.NEW.JCL/TWO2 ) > "$WORK/up4.txt" 2>&1
 check "selected file uploaded"           'grep -q "TWO" "$FAKE/HERC01.NEW.JCL/TWO2"'
 check "unselected edit not uploaded"     '! grep -q "EDITED" "$FAKE/HERC01.NEW.JCL/HELLO"'
+
+echo "== a forgotten dataset is not uploadable"
+( cmd_forget HERC01.NEW.COBOL ) >/dev/null 2>&1
+mkdir -p mvs/HERC01.NEW.COBOL
+printf '       IDENTIFICATION DIVISION.\n' > mvs/HERC01.NEW.COBOL/MAIN
+( cmd_stage ) > "$WORK/stage_ign.txt" 2>&1
+check "shows as ignored"                 'grep -qE "^\[ \] HERC01.NEW.COBOL/MAIN.*ignored" "$WORK/stage_ign.txt"'
+( cmd_upload --dry-run ) > "$WORK/up_ign.txt" 2>&1
+check "not in the work list"             '! grep -q "COBOL/MAIN" "$WORK/up_ign.txt"'
+
+echo "== a modified mirrored file keeps its conflict guard"
+# HELLO came from the host (it is in the manifest), so a changed host copy must stop us
+( cmd_export 'HERC01.NEW.JCL' --force ) >/dev/null 2>&1
+printf '// LOCAL CHANGE\n' >> mvs/HERC01.NEW.JCL/HELLO
+printf '// HOST CHANGED\n' > "$FAKE/HERC01.NEW.JCL/HELLO"
+( cmd_upload --select HERC01.NEW.JCL/HELLO ) > "$WORK/up_con.txt" 2>&1; rc=$?
+check "conflict stops the upload"        'grep -q "failed .*NEW.JCL/HELLO" "$WORK/up_con.txt"'
+check "exit code is 7 (partial)"         '[ "$rc" = 7 ]'
+check "host copy untouched"              'grep -q "HOST CHANGED" "$FAKE/HERC01.NEW.JCL/HELLO"'
+( cmd_upload --select HERC01.NEW.JCL/HELLO --force ) > /dev/null 2>&1
+check "--force overrides the guard"      'grep -q "LOCAL CHANGE" "$FAKE/HERC01.NEW.JCL/HELLO"'
 
 echo
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"

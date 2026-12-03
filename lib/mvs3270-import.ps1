@@ -172,9 +172,16 @@ function Get-ImportRows([string]$root) {
 function Complete-ImportRowsLocal($rows, $hold, [string]$root) {
     $state = Read-MirrorManifest
     $seen = @{}
+    $ignoredIds = @{}
+    $ignoredDs = @{}
+    foreach ($i in $state.Ignored) { $ignoredIds[$i.Id] = $true; $ignoredDs[($i.Id -split '/')[0]] = $true }
+
     foreach ($r in $rows) {
         if ($r.State -eq 'candidate') {
-            if ((Test-ImportHeld $hold $r.Local) -or ($r.Ds -and (Test-ImportHeld $hold $r.Ds))) {
+            $id0 = $r.Ds; if ($r.Member) { $id0 = $r.Ds + '/' + $r.Member }
+            if ($ignoredIds.ContainsKey($id0) -or $ignoredDs.ContainsKey($r.Ds)) {
+                $r.State = 'ignored'; $r.Note = 'forgotten (:MvsForget) - still in .mvs-mirror.json'
+            } elseif ((Test-ImportHeld $hold $r.Local) -or ($r.Ds -and (Test-ImportHeld $hold $r.Ds))) {
                 $r.State = 'held'
             } elseif (Test-BinaryContent (Join-Path $root $r.Local)) {
                 $r.State = 'binary'
@@ -294,6 +301,7 @@ function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
             'upload'   { $nUp++; if ($r.DatasetState -eq 'create' -and -not $createSeen.ContainsKey($r.Ds)) { $createSeen[$r.Ds] = $true; $nCreate++ } }
             'modified' { $nUp++; if ($r.DatasetState -eq 'create' -and -not $createSeen.ContainsKey($r.Ds)) { $createSeen[$r.Ds] = $true; $nCreate++ } }
             'held'     { $nHeld++ }
+            'ignored'  { $nHeld++ }
             'synced'   { $nSynced++ }
             default    { $nBlocked++ }
         }
@@ -322,6 +330,7 @@ function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
             'upload'   { $mark = '[x]' }
             'modified' { $mark = '[x]' }
             'held'     { $mark = '[ ]' }
+            'ignored'  { $mark = '[ ]' }
             'synced'   { $mark = '[=]' }
         }
         $target = $r.Local
@@ -331,6 +340,7 @@ function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
             'upload'   { $extra = ('-> {0} {1}' -f $r.DatasetState, $r.Dcb) }
             'modified' { $extra = ('-> modified, {0} {1}' -f $r.DatasetState, $r.Dcb) }
             'held'     { $extra = 'held' }
+            'ignored'  { $extra = ('ignored - ' + $r.Note) }
             'synced'   { $extra = 'synced' }
             'unmapped' { $extra = ('unmapped{0}  [{1}]' -f $(if ($r.Suggest) { " (suggested: $($r.Suggest))" } else { '' }), $r.Note) }
             'collision'{ $extra = ('collision - {0}' -f $r.Note) }
@@ -414,9 +424,17 @@ function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dr
         }
         $spec = $r.Ds; if ($r.Member) { $spec = ('{0}({1})' -f $r.Ds, $r.Member) }
         $twoPhase = ($r.Kind -eq 'MEM')
+        # a file that came from the host is protected by its manifest hash (a conflict stops
+        # it, exactly like sync); a brand-new local file has no expectation
+        $expect = ''
+        if ($r.State -eq 'modified') {
+            $id = $r.Ds; if ($r.Member) { $id = $r.Ds + '/' + $r.Member }
+            $rec = Find-ManifestFile $id
+            if ($rec -and $rec.Sha -and $rec.Sha -ne '-') { $expect = $rec.Sha }
+        }
         Write-Verbose2 ("upload: {0} -> {1}" -f $r.Local, $spec)
         try {
-            $res = Send-FileGuarded $spec $file '' $force $twoPhase
+            $res = Send-FileGuarded $spec $file $expect $force $twoPhase
             $id = $r.Ds; $mem = '-'
             if ($r.Member) { $id = $r.Ds + '/' + $r.Member; $mem = $r.Member }
             $records += @{ Id = $id; Ds = $r.Ds; Member = $mem; Kind = $r.Kind
@@ -437,7 +455,7 @@ function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dr
     } else {
         Write-Output ('uploaded {0}, failed {1}, datasets created {2}' -f $uploaded, $failed, $created)
     }
-    if ($failed -gt 0) { exit 7 }
+    if ($failed -gt 0) { throw (New-MvsError ("upload finished with {0} failure(s)" -f $failed) 7) }
 }
 
 function Update-ManifestAfterUpload($records) {

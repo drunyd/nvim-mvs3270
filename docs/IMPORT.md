@@ -111,8 +111,13 @@ the host is the authority.
   panel shows the pair, nothing is chosen for you (**D4**).
 - A member that already exists on the host is **overwritten through the normal two-phase path**
   (temp member → verify → rotate → `RENAME`), with the host version backed up first (**D6**).
-  The import has no "expected hash", so this is an intentional overwrite; the backup is the safety
-  net, and `.mvs-hold` is where you park something you are not sure about.
+- **Conflict guard**: a file that came from the host keeps its manifest hash as the expected
+  value, so `upload` refuses it when the host copy changed (exit 7 for the batch, the file is
+  reported and skipped) - exactly like `sync`. A brand-new local file has no expectation and is
+  simply written. `--force` overrides the guard.
+- **Forgotten stays forgotten**: a dataset or member that `:MvsForget` put in the manifest's
+  `ignored` list is shown as `[ ] ignored` and is never uploaded, even if the folder is created
+  again. Re-export it (or remove the `{"ignored": …}` line) to bring it back.
 - Binary content is refused (same check as the mirror), as are files that fail to transfer.
 
 ## 7. Sequential datasets (D7)

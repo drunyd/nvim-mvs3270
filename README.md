@@ -506,6 +506,8 @@ Rules, short:
 | DCB | by last qualifier: `JCL`/`CNTL` → `FB 80 3120`, `COBOL`/`ASM`/`PLI`/`REXX` → `FB 80 27920`, else `FB 80 8000`; sequential `FB 80 8000` |
 | existing dataset | its own DCB is used (with a warning if it differs) |
 | existing member | overwritten through the normal two-phase path, host version backed up |
+| conflict guard | a file that came from MVS keeps its manifest hash: if the host copy changed, `upload` refuses it (like `:MvsSync`) and reports it; `--force` overrides |
+| forgotten | a dataset parked with `:MvsForget` shows as `[ ] ignored` and is never uploaded, even if the folder reappears |
 
 Datasets are created with a TSO `ALLOCATE` when that fits and the host accepts the DCB keywords,
 otherwise with a `IEFBR14` job (which needs `VOL=REF`, because a batch job has no default volume).

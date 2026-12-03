@@ -198,10 +198,18 @@ _imp_scan() {
 
 # ------------------------------------------------------------------ plan
 # Adds held / binary / unmapped / collision / synced / modified / upload.
+_imp_ignored_row() { # <ds> <member>; the manifest's ignore list (from :MvsForget)
+  [ -s "$IMP_TMP/manifest-ignored.tsv" ] || return 1
+  local id="$1"; [ -n "$2" ] && id="$1/$2"
+  awk -F'\t' -v d="$1" -v i="$id" '$1 == d || $1 == i { f = 1 } END { exit(f ? 0 : 1) }' \
+    "$IMP_TMP/manifest-ignored.tsv"
+}
+
 _imp_plan_local() {
   local rows="$IMP_TMP/rows.tsv" out="$IMP_TMP/plan.tsv"
   : > "$out"
   mirror_files > "$IMP_TMP/manifest-files.tsv"
+  mirror_ignored > "$IMP_TMP/manifest-ignored.tsv"
   local rel ds mem kind state note suggest path id have sha
   local -A seen=()
 
@@ -212,7 +220,9 @@ _imp_plan_local() {
     path="$MVS_MIRROR/$rel"
 
     if [ "$state" = candidate ]; then
-      if _imp_held "$rel" || { [ -n "$ds" ] && _imp_held "$ds"; }; then
+      if _imp_ignored_row "$ds" "$mem"; then
+        state=ignored; note="forgotten (:MvsForget) - still in .mvs-mirror.json"
+      elif _imp_held "$rel" || { [ -n "$ds" ] && _imp_held "$ds"; }; then
         state=held
       elif _mirror_looks_binary "$path"; then
         state=binary
@@ -373,7 +383,7 @@ cmd_stage() {
           _create_seen="${_create_seen:-}$ds"$'\n'
           n_create=$((n_create + 1))
         fi ;;
-      held) n_held=$((n_held + 1)) ;;
+      held|ignored) n_held=$((n_held + 1)) ;;
       synced) n_synced=$((n_synced + 1)) ;;
       *) n_blocked=$((n_blocked + 1)) ;;
     esac
@@ -408,6 +418,7 @@ cmd_stage() {
         upload|modified) mark="[x]" ;;
         held) mark="[ ]" ;;
         synced) mark="[=]" ;;
+        ignored) mark="[ ]" ;;
         *) mark="[?]" ;;
       esac
       target="$rel"; [ -n "$ds" ] && target="$ds"; [ -n "$mem" ] && target="$ds($mem)"
@@ -415,6 +426,7 @@ cmd_stage() {
         upload) extra="-> ${dstate:-?} ${ddcb}" ;;
         modified) extra="-> modified, ${dstate:-?} ${ddcb}" ;;
         held) extra="held" ;;
+        ignored) extra="ignored - $note" ;;
         synced) extra="synced" ;;
         unmapped) extra="unmapped${suggest:+ (suggested: $suggest)}  [$note]" ;;
         collision) extra="collision - $note" ;;
@@ -465,8 +477,16 @@ cmd_upload() {
     [ -n "$rel" ] || continue
     _imp_selected "$ds" "$mem" || continue
     case "$state" in
-      upload|modified) printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$rel" "$ds" "$(_imp_dash "$mem")" "$kind" "$dstate" "$ddcb" >> "$work" ;;
+      upload|modified)
+        # a file that came from the host is protected by its manifest hash, exactly like
+        # sync; a brand-new local file has no expectation, so it is simply written
+        local expect="-"
+        if [ "$state" = modified ]; then
+          expect=$(mirror_lookup "$ds$( [ -n "$mem" ] && printf '/%s' "$mem" )" | cut -f5)
+          [ -z "$expect" ] && expect="-"
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$rel" "$ds" "$(_imp_dash "$mem")" "$kind" "$dstate" "$ddcb" "$expect" >> "$work" ;;
     esac
   done < "$IMP_PLAN"
 
@@ -478,7 +498,7 @@ cmd_upload() {
   fi
 
   if [ "$dry" = 1 ]; then
-    while IFS=$'\t' read -r rel ds mem kind dstate ddcb; do
+    while IFS=$'\t' read -r rel ds mem kind dstate ddcb _expect; do
       [ "$mem" = - ] && mem=""
       [ "$dstate" = create ] && printf 'would create %s  (%s)\n' "$ds" "$ddcb"
       printf 'would upload %s\n' "$rel"
@@ -519,9 +539,10 @@ cmd_upload() {
   local uploaded=0 failed=0 now spec id memdash bytes
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   : > "$IMP_TMP/done.tsv"
-  while IFS=$'\t' read -r rel ds mem kind dstate ddcb; do
+  while IFS=$'\t' read -r rel ds mem kind dstate ddcb expect; do
     [ -n "$rel" ] || continue
     [ "$mem" = - ] && mem=""
+    [ "$expect" = - ] && expect=""
     # a lower-case file name (or one with an extension) is renamed to the member name it
     # will have on MVS, so the folder stays in canonical shape for later :w / sync
     local base="${rel##*/}" dir_rel="${rel%/*}"
@@ -535,8 +556,8 @@ cmd_upload() {
       fi
     fi
     spec="$ds"; [ -n "$mem" ] && spec="$ds($mem)"
-    _log "upload: $rel -> $spec"
-    if mirror_put_one "$spec" "$MVS_MIRROR/$rel" "" "$force" "$([ "$kind" = MEM ] && echo 1 || echo 0)"; then
+    _log "upload: $rel -> $spec (expect ${expect:-none})"
+    if mirror_put_one "$spec" "$MVS_MIRROR/$rel" "$expect" "$force" "$([ "$kind" = MEM ] && echo 1 || echo 0)"; then
       id="$ds"; memdash="-"; [ -n "$mem" ] && { id="$ds/$mem"; memdash="$mem"; }
       bytes=$(wc -c < "$MVS_MIRROR/$rel")
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ds" "$memdash" "$kind" "$PUT_SHA" "$bytes" "$now" >> "$IMP_TMP/done.tsv"

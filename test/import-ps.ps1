@@ -49,6 +49,13 @@ function Enter-Ready { }
 function Test-HttpConsole { return $false }
 
 function Invoke-TsoCommand([string]$command) {
+    if ($command -match "^LISTC LEVEL\('(.+)'\)") {
+        $lines = @()
+        foreach ($item in (Get-ChildItem -Path $fake | Where-Object { $_.Name -notlike '*.attrs' })) {
+            $lines += (' NONVSAM ---------------------------------------- ' + $item.Name)
+        }
+        return ($lines -join "`n")
+    }
     if ($command -match "^LISTDS '(.+)' MEMBERS") {
         $ds = $Matches[1]
         if (-not (Test-Path (Join-Path $fake $ds)) -and -not (Test-Path (Join-Path $fake ($ds + '.attrs')))) {
@@ -205,6 +212,28 @@ Remove-Item -Recurse -Force (Join-Path $fake 'HERC01.LOAD.CNTL')
 Remove-Item -Force (Join-Path $fake 'HERC01.LOAD.CNTL.attrs')
 $out = (Invoke-Stage '' '' '') -join "`n"
 Check 'dataset gone -> upload again'     ($out -match '\[x\] HERC01.LOAD.CNTL.*create')
+
+Write-Output '== a forgotten dataset is not uploadable'
+Invoke-MirrorForget @('HERC01.NEW.COBOL') $false $true $false | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'HERC01.NEW.COBOL') -Force | Out-Null
+Set-Content -Path (Join-Path $root 'HERC01.NEW.COBOL/MAIN') -Value '       IDENTIFICATION DIVISION.'
+$out = (Invoke-Stage '' '' '') -join "`n"
+Check 'shows as ignored'                 ($out -match '\[ \] HERC01.NEW.COBOL/MAIN.*ignored')
+$out = (Invoke-Upload '' '' '' $true $false) -join "`n"
+Check 'not in the work list'             (-not ($out -match 'COBOL/MAIN'))
+
+Write-Output '== a modified mirrored file keeps its conflict guard'
+Invoke-Export 'HERC01.NEW.JCL' '' '' '' $true $false | Out-Null
+Set-Content -Path (Join-Path $root 'HERC01.NEW.JCL/HELLO') -Value '// LOCAL CHANGE'
+Set-Content -Path (Join-Path $fake 'HERC01.NEW.JCL/HELLO') -Value '// HOST CHANGED'
+$code = 0
+try { Invoke-Upload 'HERC01.NEW.JCL/HELLO' '' '' $false $false }
+catch { if ($_.Exception.Data.Contains('mvsCode')) { $code = [int]$_.Exception.Data['mvsCode'] } else { $code = 1 } }
+$hostNow = (Get-Content -Raw (Join-Path $fake 'HERC01.NEW.JCL/HELLO'))
+Check 'conflict stops the upload'        ($hostNow -match 'HOST CHANGED')
+Check 'exit code is 7 (partial)'         ($code -eq 7)
+Invoke-Upload 'HERC01.NEW.JCL/HELLO' '' '' $false $true | Out-Null
+Check '--force overrides the guard'      ((Get-Content -Raw (Join-Path $fake 'HERC01.NEW.JCL/HELLO')) -match 'LOCAL CHANGE')
 
 Write-Output '== --dry-run changes nothing'
 New-Item -ItemType Directory -Path (Join-Path $root 'HERC01.DRY.JCL') -Force | Out-Null

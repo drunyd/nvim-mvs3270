@@ -61,7 +61,7 @@ local function label(row)
   local mark = "[?]"
   local st = row.state
   if st == "upload" or st == "modified" then mark = "[x]"
-  elseif st == "held" then mark = "[ ]"
+  elseif st == "held" or st == "ignored" then mark = "[ ]"
   elseif st == "synced" then mark = "[=]" end
 
   local target = row.target ~= "" and row.target or row.path
@@ -69,6 +69,7 @@ local function label(row)
   if st == "upload" then note = ("-> %s %s"):format(row.dataset or "?", row.dcb or "")
   elseif st == "modified" then note = ("-> modified, %s %s"):format(row.dataset or "?", row.dcb or "")
   elseif st == "held" then note = "held"
+  elseif st == "ignored" then note = "forgotten - " .. (row.note or "")
   elseif st == "synced" then note = "synced"
   elseif st == "unmapped" then
     note = "unmapped"
@@ -99,7 +100,7 @@ local function render(st)
           if not seen_ds[key] then seen_ds[key] = true; n_create = n_create + 1 end
         end
       end
-    elseif r.state == "held" then n_held = n_held + 1
+    elseif r.state == "held" or r.state == "ignored" then n_held = n_held + 1
     elseif r.state == "synced" then n_synced = n_synced + 1
     else n_blocked = n_blocked + 1 end
     table.insert(lines, label(r))
