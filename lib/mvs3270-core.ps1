@@ -881,6 +881,146 @@ function Invoke-Recover {
     Emit-Error ("TSO did not come back - check the console at http://{0}:{1}/" -f $script:S.Host, $script:S.Http) 1
 }
 
+# ------------------------------------------------------------------ dataset creation
+# TSO cannot express a DCB that fits in the command line here (TK5 rejects RECFM/LRECL with
+# "INVALID KEYWORD", and a command cannot be continued past ~78 columns), so creation is
+# layered: plain ALLOCATE -> reduced ALLOCATE -> a JCL job. The job needs VOL=REF: a batch
+# job has no default volume and a NEW dataset without one fails at allocation time.
+function Get-AllocCarrier {
+    if ($env:MVS_ALLOC_CARRIER) { return $env:MVS_ALLOC_CARRIER }
+    if ($script:M -and $script:M.Manifest -and (Test-Path $script:M.Manifest)) {
+        $state = Read-MirrorManifest
+        foreach ($d in $state.Datasets) {
+            if ($d.Kind -ne 'PO') { continue }
+            $out = ''
+            try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $d.Name) } catch { continue }
+            if ($out -match '--RECFM' -and $out -notmatch 'NOT FOUND|NOT CATALOGED') { return $d.Name }
+        }
+    }
+    foreach ($cand in @("$($script:S.User).PRACTICE.JCL", "$($script:S.User).JCL", 'HERC01.PRACTICE.JCL')) {
+        $out = ''
+        try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $cand) } catch { continue }
+        if ($out -match '--RECFM' -and $out -notmatch 'NOT FOUND|NOT CATALOGED') { return $cand }
+    }
+    return ''
+}
+
+function Test-DatasetUsable([string]$ds) {
+    $out = ''
+    try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) } catch { return $false }
+    if ($out -match 'NOT FOUND|NOT CATALOGED|IKJ56') { return $false }
+    $lines = $out -split "`n"
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '--RECFM-LRECL-BLKSIZE-DSORG' -and $i + 1 -lt $lines.Count) {
+            $attrs = $lines[$i + 1].Trim()
+            if ($attrs -match '^\*\*') { return $false }        # created without a DCB
+            return [bool]($attrs -match '^[A-Z]')
+        }
+    }
+    return $false
+}
+
+function Invoke-AllocJcl([string]$ds, [string]$recfm, [string]$lrecl, [string]$blksize,
+                         [string]$space, [string]$dir, [string]$job) {
+    $carrier = Get-AllocCarrier
+    if (-not $carrier) {
+        $script:S.LastError = 'no carrier PDS to submit the allocation JCL from (set MVS_ALLOC_CARRIER)'
+        return $false
+    }
+    $volref = $carrier
+    if ($env:MVS_ALLOC_VOLREF) { $volref = $env:MVS_ALLOC_VOLREF }
+    $member = 'A' + ([Guid]::NewGuid().ToString('N')).Substring(0, 6).ToUpperInvariant()
+    $sp = $space -split ','
+    $sp1 = '1'; $sp2 = '1'
+    if ($sp.Count -ge 1 -and $sp[0]) { $sp1 = $sp[0] }
+    if ($sp.Count -ge 2 -and $sp[1]) { $sp2 = $sp[1] }
+
+    $jcl = @()
+    $jcl += ('//{0} JOB (ACCT),''ALLOC''' -f $job)
+    $jcl += '//S1       EXEC PGM=IEFBR14'
+    $jcl += ('//DD1      DD DSN={0},DISP=(NEW,CATLG,DELETE),' -f $ds)
+    $jcl += ('//            VOL=REF={0},' -f $volref)
+    if ($dir) { $jcl += ('//            SPACE=(TRK,({0},{1},{2}),RLSE),' -f $sp1, $sp2, $dir) }
+    else      { $jcl += ('//            SPACE=(TRK,({0},{1}),RLSE),' -f $sp1, $sp2) }
+    $jcl += ('//            DCB=(RECFM={0},LRECL={1},BLKSIZE={2})' -f $recfm, $lrecl, $blksize)
+
+    $tmp = New-TempPath
+    $memberSpec = '{0}({1})' -f $carrier, $member
+    try {
+        Write-TextFileLf $tmp ($jcl -join "`n")
+        try { Transfer-Put $memberSpec $tmp } catch {
+            $script:S.LastError = ("cannot write the allocation JCL into {0}" -f $carrier)
+            return $false
+        }
+    } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
+
+    $out = ''
+    try { $out = Invoke-TsoCommand ("SUBMIT '{0}'" -f $memberSpec) } catch { }
+    try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $memberSpec) } catch { }
+    if ($out -notmatch 'SUBMITTED') {
+        $script:S.LastError = 'SUBMIT did not accept the allocation JCL'
+        return $false
+    }
+
+    for ($i = 0; $i -lt 40; $i++) {
+        if (Test-HttpConsole) {
+            $tail = (Get-ConsoleTail 200) -join "`n"
+            if ($tail -match ('IEF404I ' + $job) -or $tail -match ('IEF45[23]I ' + $job)) { break }
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (Test-HttpConsole) {
+        $tail = (Get-ConsoleTail 200) -join "`n"
+        if ($tail -match ('IEF45[23]I ' + $job)) {
+            $script:S.LastError = 'the allocation job failed (JCL error)'
+            return $false
+        }
+    }
+    if (Test-DatasetUsable $ds) {
+        Add-Log ("allocated {0} via JCL ({1} LRECL={2} BLKSIZE={3})" -f $ds, $recfm, $lrecl, $blksize)
+        return $true
+    }
+    $script:S.LastError = ("the allocation job did not create {0}" -f $ds)
+    return $false
+}
+
+# Create a dataset. $true when it exists afterwards with a usable DCB.
+function New-MvsDataset([string]$ds, [string]$recfm = 'FB', [string]$lrecl = '80',
+                        [string]$blksize = '800', [string]$space = '1,1',
+                        [string]$dir = '10', [bool]$sequential = $false) {
+    $name = $ds.ToUpperInvariant()
+    Start-Logon
+    $full = ''
+    $reduced = ''
+    if ($sequential) {
+        $full = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS DSORG(PS) RECFM({2}) LRECL({3}) BLKSIZE({4})" -f $name, $space, $recfm, $lrecl, $blksize)
+        $reduced = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS BLKSIZE({2})" -f $name, $space, $blksize)
+    } else {
+        $full = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS DIR({2}) RECFM({3}) LRECL({4}) BLKSIZE({5})" -f $name, $space, $dir, $recfm, $lrecl, $blksize)
+        $reduced = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS DIR({2}) BLKSIZE({3})" -f $name, $space, $dir, $blksize)
+    }
+
+    foreach ($attempt in @($full, $reduced)) {
+        if ($attempt.Length -gt 78) { continue }        # TSO cannot take it; never truncate
+        $out = ''
+        try { $out = Invoke-TsoCommand $attempt } catch { $out = $_.Exception.Message }
+        if ($out -match 'INVALID|REENTER|IKJ5625[0-9]I|DUPLICATE|NOT AUTHORIZED') {
+            try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $name) } catch { }
+            continue
+        }
+        if (Test-DatasetUsable $name) {
+            Add-Log ("allocated {0} ({1} LRECL={2} BLKSIZE={3})" -f $name, $recfm, $lrecl, $blksize)
+            return $true
+        }
+        try { $null = Invoke-TsoCommand ("DELETE '{0}'" -f $name) } catch { }
+    }
+
+    $job = 'AL' + ([Guid]::NewGuid().ToString('N')).Substring(0, 5).ToUpperInvariant()
+    $dirArg = ''
+    if (-not $sequential) { $dirArg = $dir }
+    return (Invoke-AllocJcl $name $recfm $lrecl $blksize $space $dirArg $job)
+}
+
 # ------------------------------------------------------------------ project file
 # Walk up from the working directory for .mvs3270 / .mvs3270rc, the same rule the plugin
 # and the bash CLI use, so `mvs export` inside a project folder needs no --config.

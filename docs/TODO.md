@@ -30,7 +30,9 @@ planning and two-phase upload into existing datasets; offline tests in `test/imp
 volume - that was the whole problem). Verified live: 3 datasets created and 4 files uploaded in
 one `mvs upload`. Details in `docs/IMPORT.md` section 15.
 
-**Next:** the PowerShell port of `stage`/`upload`, then the `:MvsUpload` panel.
+**Next:** the `:MvsUpload` panel (a view over `stage`/`upload`: toggles write `.mvs-hold`,
+`m` writes `.mvs-map`, `a` adds datasets from MVS, `<CR>` runs `upload --select`). No adopt
+step: the panel does not invent dataset names, you create the folder and drop the files in.
 
 ## 2. Exporting from libraries with 100+ members
 

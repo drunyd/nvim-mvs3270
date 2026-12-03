@@ -51,18 +51,16 @@ A path is uploadable only if its name is already legal MVS:
 | item | rule |
 |---|---|
 | directory name | valid dataset name: 1–8 chars per qualifier, qualifiers separated by `.`, whole name ≤ 44, uppercase `A–Z 0–9 $ # @` |
-| file inside a directory | valid PDS member: 1–8 chars, same alphabet, no dots |
+| file inside a directory | member name = the file name **uppercased**; the extension is dropped when that is what makes it legal (`hello.jcl` → `HELLO`). The file is renamed to the member name during the upload, so the folder stays canonical |
 | file at the root | valid dataset name with at least two qualifiers → sequential dataset |
 | anything else | **unmapped**: shown as `[?]`, never uploaded, nothing is mangled |
 
-No case folding, no extension stripping, no truncation, no HLQ prefixing. A file called
-`main.cbl` is not uploadable; it has to be mapped. To keep that from being tedious the panel
-offers a **suggestion** for every unmapped row (`main.cbl` → `MAIN`, `idcams.jcl` → `IDCAMS`),
-accepted with one key and written to `.mvs-map`; `s` applies the suggestions to all unmapped rows
-at once after showing the list.
-
-`notes.txt` stays unmapped forever unless mapped — which is exactly right for files that are not
-meant for MVS.
+**Dataset names are never guessed or constructed** - the containing directory is only validated
+(and, for a root file, the file name). Only member names are transformed, and only in those two
+ways (uppercase, drop an extension that makes the name illegal); nothing is truncated or
+invented. A name that is still not legal after that (`notes.txt` at the top level, `a-very-long-
+name` inside a PDS) is **unmapped**: shown, never uploaded, with a one-key suggestion the user can
+accept into `.mvs-map`.
 
 ## 3. `.mvs-map` (explicit overrides)
 
@@ -196,6 +194,7 @@ A scratch buffer over the mirror root, one row per candidate file, re-scanned wi
 |---|---|
 | `<Space>` | toggle: `upload` ↔ `held` (edits `.mvs-hold`) |
 | `a` | add from the host: mask prompt → existing dataset/member picker → `export --select` into the folder (immediate download; the rows then show as `synced`) |
+| `i` | *(dropped: the panel does not invent dataset names - create the folder yourself and drop the files in)* |
 | `m` | map the current row to `TARGET` / `TARGET(MEMBER)` (prefilled with the suggestion) → `.mvs-map` |
 | `s` | apply the suggestions to every unmapped row, after showing them for confirmation |
 | `D` | edit the DCB of the dataset under the cursor → `dcb …` line in `.mvs-map` |

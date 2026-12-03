@@ -156,7 +156,8 @@ codes, same manifest file - a mirror created by one can be used by the other:
 | datasets | `list`, `members`, `info`, `read`, `write`, `hash`, `delete`, `tso`, `submit`, `console` |
 | project mirror | `export`, `status`, `sync`, `put`, `which`, `forget` |
 | recovery | `recover` |
-| dataset management | `alloc` (TSO ALLOCATE, `--like`/`--dry-run`) |
+| dataset management | `alloc` (TSO ALLOCATE, JCL fallback, `--like`/`--dry-run`) |
+| local import | `stage`, `upload` (`--select`/`--exclude`/`--to`/`--dry-run`/`--force`) |
 | logon shaping | `logon_route`, `ready_pattern`, `logon_enter_limit` (config keys and env vars) |
 
 The mirror lives in `lib/mvs3270-mirror.ps1` (the counterpart of `lib/mirror.sh`), the

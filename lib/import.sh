@@ -34,6 +34,17 @@ _imp_valid_member() {
   printf '%s' "$1" | grep -qE '^[A-Z0-9@#$]{1,8}$'
 }
 
+_imp_member_target() { # <filename> -> legal member name, or empty when it cannot be one
+  local n
+  n=$(printf '%s' "$1" | tr 'a-z' 'A-Z')
+  if _imp_valid_member "$n"; then printf '%s' "$n"; return 0; fi
+  case "$n" in
+    *.*) n="${n%%.*}" ;;
+  esac
+  if _imp_valid_member "$n"; then printf '%s' "$n"; return 0; fi
+  return 1
+}
+
 _imp_suggest_member() { # uppercase, extension dropped, invalid characters removed
   local base="${1##*/}"
   base="${base%%.*}"
@@ -141,8 +152,8 @@ _imp_scan() {
         [ -f "$f" ] || continue
         rel="$base/${f##*/}"
         m="${f##*/}"
-        if _imp_valid_member "$m"; then
-          printf '%s\t%s\t%s\tMEM\tcandidate\t-\t-\n' "$rel" "$ds" "$m" >> "$rows"
+        if target=$(_imp_member_target "$m"); then
+          printf '%s\t%s\t%s\tMEM\tcandidate\t-\t-\n' "$rel" "$ds" "$target" >> "$rows"
         else
           printf '%s\t%s\t-\tMEM\tunmapped\t%s\t%s\n' "$rel" "$ds" \
             "member name is not 1-8 chars of A-Z 0-9 @ # \$" "$(_imp_suggest_member "$m")" >> "$rows"
@@ -229,9 +240,10 @@ _imp_plan_local() {
   done < "$rows"
 
   # a collision is mutual: mark every row that shares the target
-  awk -F'\t' -v OFS='\t' '{ line[NR] = $0; mem = ($3 == "-") ? "" : "/" $3; id[NR] = $2 mem; st[NR] = $5; cnt[id[NR]]++ }
+  awk -F'\t' -v OFS='\t' '{ line[NR] = $0; mem = ($3 == "-") ? "" : "/" $3; id[NR] = $2 mem; st[NR] = $5
+      if ($5 == "upload" || $5 == "modified" || $5 == "collision") cnt[id[NR]]++ }
     END { for (i = 1; i <= NR; i++) {
-            if ((st[i] == "upload" || st[i] == "modified") && cnt[id[i]] > 1) {
+            if ((st[i] == "upload" || st[i] == "modified" || st[i] == "collision") && cnt[id[i]] > 1) {
               n = split(line[i], f, "\t"); f[5] = "collision"
               if (f[6] == "") f[6] = "another local file has the same target"
               o = ""; for (j = 1; j <= 7; j++) { o = o (j > 1 ? OFS : "") f[j] }
@@ -352,7 +364,12 @@ cmd_stage() {
     [ "$ddcb" = - ] && ddcb=""
     _imp_selected "$ds" "$mem" || continue
     case "$state" in
-      upload|modified) n_up=$((n_up + 1)); [ "$dstate" = create ] && n_create=$((n_create + 1)) ;;
+      upload|modified)
+        n_up=$((n_up + 1))
+        if [ "$dstate" = create ] && ! printf '%s\n' "${_create_seen:-}" | grep -qxF "$ds"; then
+          _create_seen="${_create_seen:-}$ds"$'\n'
+          n_create=$((n_create + 1))
+        fi ;;
       held) n_held=$((n_held + 1)) ;;
       synced) n_synced=$((n_synced + 1)) ;;
       *) n_blocked=$((n_blocked + 1)) ;;
@@ -400,7 +417,11 @@ cmd_stage() {
         collision) extra="collision - $note" ;;
         binary) extra="binary content, not uploaded" ;;
       esac
-      printf '%s %-40s %-32s %s\n' "$mark" "$rel" "$target" "$extra"
+      local base="${rel##*/}" dir_rel="${rel%/*}" note2=""
+      if [ -n "$mem" ] && [ "$mem" != "$base" ]; then
+        if [ "$dir_rel" = "$rel" ]; then note2=" (renamed from $base)"; else note2=" (renamed from $base)"; fi
+      fi
+      printf '%s %-40s %-32s %s%s\n' "$mark" "$rel" "$target" "$extra" "$note2"
     done < "$IMP_PLAN"
     printf '\n  %s to upload (%s dataset(s) to create), %s held, %s synced, %s blocked\n' \
       "$n_up" "$n_create" "$n_held" "$n_synced" "$n_blocked"
@@ -498,6 +519,18 @@ cmd_upload() {
   while IFS=$'\t' read -r rel ds mem kind dstate ddcb; do
     [ -n "$rel" ] || continue
     [ "$mem" = - ] && mem=""
+    # a lower-case file name (or one with an extension) is renamed to the member name it
+    # will have on MVS, so the folder stays in canonical shape for later :w / sync
+    local base="${rel##*/}" dir_rel="${rel%/*}"
+    if [ -n "$mem" ] && [ "$mem" != "$base" ]; then
+      local from="$MVS_MIRROR/$rel" to
+      if [ "$dir_rel" = "$rel" ]; then to="$MVS_MIRROR/$mem"; else to="$MVS_MIRROR/$dir_rel/$mem"; fi
+      if mv "$from" "$to" 2>/dev/null; then
+        _log "renamed $rel -> ${to#"$MVS_MIRROR"/}"
+        [ "$JSON" = 1 ] || printf 'renamed %s -> %s\n' "$rel" "${to#"$MVS_MIRROR"/}"
+        rel="${to#"$MVS_MIRROR"/}"
+      fi
+    fi
     spec="$ds"; [ -n "$mem" ] && spec="$ds($mem)"
     _log "upload: $rel -> $spec"
     if mirror_put_one "$spec" "$MVS_MIRROR/$rel" "" "$force" "$([ "$kind" = MEM ] && echo 1 || echo 0)"; then

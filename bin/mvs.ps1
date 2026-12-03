@@ -40,6 +40,14 @@ if (-not (Test-Path -LiteralPath $mirrorLib)) {
 }
 . $mirrorLib
 
+$importLib = Join-Path (Join-Path $root 'lib') 'mvs3270-import.ps1'
+if (-not (Test-Path -LiteralPath $importLib)) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find the import library at {0}" -f $importLib))
+    [Console]::Error.WriteLine("  the checkout looks incomplete - run 'git pull --tags'")
+    exit 2
+}
+. $importLib
+
 $script:Json = ($env:MVS_JSON -eq '1')
 $script:TwoPhase = $false
 $script:ExpectHash = ''
@@ -84,6 +92,10 @@ project mirror (see docs/MIRROR.md):
   put <path>              upload one mirror file  [--force] [--dry-run]
   which <path>            which MVS name does this mirror file belong to?
   forget <id|path>...     drop from the mirror, remember it  [--keep-local] [--no-ignore]
+  stage                   show the upload plan for the mirror folder: every local file, its
+                          target dataset/member, whether the dataset exists or would be created
+  upload                  push those files, creating the datasets they need
+                            --select/--exclude, --to DIR, --dry-run, --force
   recover                 stop and restart TSO/TCAS: clears a userid stuck "IN USE"
   alloc <ds>              catalog a new PDS with a TSO ALLOCATE (put/sync need it)
                             --like DS   copy RECFM/LRECL/BLKSIZE from DS
@@ -245,13 +257,15 @@ function Invoke-Write([string]$spec, [string]$file, [bool]$twoPhase, [string]$ex
 }
 
 function Invoke-Alloc([string]$ds, [string]$like, [hashtable]$opts, [bool]$dryRun) {
-    $recfm = 'FB'; $lrecl = '80'; $blksize = '800'; $dir = '10'; $space = '1,1'; $unit = 'TRACKS'
+    $recfm = 'FB'; $lrecl = '80'; $blksize = '800'; $dir = '10'; $space = '1,1'
     if ($opts.ContainsKey('recfm')) { $recfm = $opts['recfm'] }
     if ($opts.ContainsKey('lrecl')) { $lrecl = $opts['lrecl'] }
     if ($opts.ContainsKey('blksize')) { $blksize = $opts['blksize'] }
     if ($opts.ContainsKey('dir')) { $dir = $opts['dir'] }
     if ($opts.ContainsKey('space')) { $space = $opts['space'] }
-    if ($opts.ContainsKey('unit')) { $unit = $opts['unit'] }
+
+    $sequential = [bool]$opts.ContainsKey('ps')
+    $name = $ds.ToUpperInvariant()
 
     if ($like) {
         Require-Password
@@ -263,18 +277,19 @@ function Invoke-Alloc([string]$ds, [string]$like, [hashtable]$opts, [bool]$dryRu
         if ($attrs.Blksize) { $blksize = $attrs.Blksize }
     }
 
-    $name = $ds.ToUpperInvariant()
-    $cmd = ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) {2} DSORG(PO) RECFM({3}) LRECL({4}) BLKSIZE({5}) DIR({6})" -f `
-        $name, $space, $unit, $recfm, $lrecl, $blksize, $dir)
-    if ($dryRun) { Write-Output $cmd; return }
+    if ($dryRun) {
+        if ($sequential) {
+            Write-Output ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS DSORG(PS) RECFM({2}) LRECL({3}) BLKSIZE({4})" -f $name, $space, $recfm, $lrecl, $blksize)
+        } else {
+            Write-Output ("ALLOCATE DATASET('{0}') NEW CATALOG SPACE({1}) TRACKS DIR({2}) RECFM({3}) LRECL({4}) BLKSIZE({5})" -f $name, $space, $dir, $recfm, $lrecl, $blksize)
+        }
+        return
+    }
 
     Require-Password
-    Start-Logon
-    $out = Invoke-TsoCommand $cmd
-    if ($out -match 'IKJ5625[0-9]I|NOT ALLOCATED|DUPLICATE|NOT AUTHORIZED|INVALID') {
-        Emit-Error ("alloc {0} failed: {1}" -f $name, ($out -split "`n" | Where-Object { $_ -match 'IKJ|NOT |DUPLICATE' } | Select-Object -First 1)) 1
+    if (-not (New-MvsDataset $name $recfm $lrecl $blksize $space $dir $sequential)) {
+        Emit-Error ("alloc {0} failed: {1}" -f $name, $script:S.LastError) 1
     }
-    Add-Log ("allocated {0} ({1} LRECL={2} BLKSIZE={3} DIR={4})" -f $name, $recfm, $lrecl, $blksize, $dir)
     if ($script:Json) { Write-Output (ConvertTo-JsonCompact ([ordered]@{ allocated = $name })) }
     else { Write-Output ("allocated {0}" -f $name) }
 }
@@ -451,6 +466,8 @@ try {
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
+        'stage'   { Invoke-Stage $script:SelectList $script:ExcludeList $script:MirrorTo }
+        'upload'  { Invoke-Upload $script:SelectList $script:ExcludeList $script:MirrorTo $script:DryRun $script:Force }
         'alloc'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'alloc needs a dataset name' 2 }
                     Invoke-Alloc $CmdArgs[0] $script:AllocLike $script:AllocOpts $script:DryRun }
         ''        { Show-Usage; exit 2 }
