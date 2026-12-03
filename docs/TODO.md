@@ -7,6 +7,8 @@ start without re-discovering it.
 
 **Design agreed** (2026-12-03): see [`IMPORT.md`](IMPORT.md). Summary:
 
+- one folder: the received files live in the mirror root (`mvs/`), so an upload keeps them
+  tracked - no second folder, no `upload_root` key;
 - the folder *is* the plan: directory name = dataset, file name = member, a root file whose name
   is a valid dataset = sequential dataset (D7);
 - names must already be legal MVS — no case folding, no truncation, no prefixing; anything else
