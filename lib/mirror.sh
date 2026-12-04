@@ -519,7 +519,12 @@ cmd_export() {
   _sel_load "$include" "$exclude"
 
   local names
-  if printf '%s' "$mask" | grep -qE '[*%?]'; then
+  if [ -n "$include" ]; then
+    # The client already picked: every id says which dataset to visit, so there is no
+    # reason to walk the whole mask (that was ten LISTDS for a one-member download).
+    names=$(printf '%s\n' "$include" | tr ',' '\n' | sed -e 's#/.*$##' -e '/^$/d' | sort -u)
+    _vlog "selection -> $(printf '%s' "$names" | tr '\n' ' ')"
+  elif printf '%s' "$mask" | grep -qE '[*%?]'; then
     mvs_tso "LISTC LEVEL('$base')" || exit $?
     names=$(parse_dsnames < "$MVS_OUT" | grep -E "^$(mask_to_re "$mask")\$")
   else
@@ -590,7 +595,7 @@ cmd_export() {
       failed=$((failed+1)); rc=130; break
     fi
     if ! mvs_tso "LISTDS '$n' MEMBERS" || grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56707I' "$MVS_OUT"; then
-      [ "$mask" = "$n" ] && echo "export: no dataset named $n" >&2
+      if [ "$mask" = "$n" ] || [ -n "$include" ]; then echo "export: no dataset named $n" >&2; fi
       failed=$((failed+1)); rc=7; continue
     fi
     read -r recfm lrecl blk dsorg vol <<<"$(_listds_attrs "$MVS_OUT")"

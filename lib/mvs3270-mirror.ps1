@@ -321,7 +321,12 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
     Initialize-Selection $include $exclude
 
     $names = @()
-    if ($mask -match '[*%?]') {
+    if ($include) {
+        # the client already picked: the ids say which datasets to visit
+        $names = @($include -split ',' | ForEach-Object { ($_ -split '/')[0] } |
+                   Where-Object { $_ } | Select-Object -Unique)
+        Write-Verbose2 ('selection -> ' + ($names -join ' '))
+    } elseif ($mask -match '[*%?]') {
         $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
         $re = Convert-MaskToRegex $mask
         foreach ($n in (Get-DatasetNames $out)) { if ($n -match $re) { $names += $n } }
