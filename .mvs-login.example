@@ -8,7 +8,8 @@
 # built-in walk finishes the job.
 #
 # Actions (the text after the first ':' is the argument, so no quoting is needed):
-#   wait:<regex>[:<ms>]   wait until the screen matches (default login_timeout = 10000)
+#   wait:<regex>[:<ms>]   wait until the screen matches, case-insensitively
+#                         (default login_timeout = 10000)
 #   wait:<ms>             plain pause, e.g. wait:500
 #   sleep:<ms>            plain pause
 #   type:<text>           type into the current field
@@ -35,6 +36,21 @@ enter
 
 # ISPF / welcome panels are handled by the built-in walk if this does not match
 wait:READY|ISPF|TSO Applications|BROADCAST
+
+# ---------------------------------------------------------------------------
+# Example: a vendor VTAM screen with a "==>" prompt (the cursor is already in the
+# command field, so only type + Enter are needed)
+# ---------------------------------------------------------------------------
+# wait:Velliv|Computing Centre|==>
+# type:LOGON APPLID(${APPLID})
+# enter
+# wait:IKJ56700A|ENTER USERID|USERID ===>
+# type:${USER}
+# enter
+# wait:PASSWORD
+# type:${PASS}
+# enter
+# wait:READY|ISPF|TSO Applications
 
 # ---------------------------------------------------------------------------
 # Example: one panel with USERID and PASSWORD fields side by side

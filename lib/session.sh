@@ -147,10 +147,10 @@ act() { # act <action-string>; keeps the emulator's error text in MVS_LAST_ERROR
 scrn() { x3270if ascii 2>/dev/null; }
 
 # Poll the screen for a regex. No fixed sleeps.
-_wait_pat() { # _wait_pat <ere> [timeout_ms]
+_wait_pat() { # _wait_pat <ere> [timeout_ms]; case-insensitive, like the other screen tests
   local pat="$1" ms="${2:-5000}" i=0 lim=$(( ${2:-5000} / 50 ))
   while [ "$i" -lt "$lim" ]; do
-    scrn | grep -qE "$pat" && return 0
+    scrn | grep -qiE "$pat" && return 0
     sleep 0.05; i=$((i + 1))
   done
   return 1

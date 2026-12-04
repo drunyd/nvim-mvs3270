@@ -167,10 +167,11 @@ function Invoke-Action([string]$action) {
 
 function Get-Screen { return ((Invoke-Action 'ascii') -join "`n") }
 
+# case-insensitive: logon panels are mixed case ("Velliv", "Computing Centre")
 function Wait-Pattern([string]$pattern, [int]$timeoutMs = 20000) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     while ((Get-Date) -lt $deadline) {
-        if ((Get-Screen) -match $pattern) { return $true }
+        if ((Get-Screen) -match $pattern) { return $true }   # -match ignores case
         Start-Sleep -Milliseconds 50
     }
     return $false
