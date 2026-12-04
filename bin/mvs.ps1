@@ -165,25 +165,35 @@ function Invoke-List([string]$mask) {
     Require-Password
     if (-not $mask) { $mask = $script:S.User }
     $mask = $mask.ToUpperInvariant()
-    $base = ''
-    foreach ($q in ($mask -split '\.')) {
-        if ($q -match '[*%?]') { break }
-        if ($base -eq '') { $base = $q } else { $base = $base + '.' + $q }
-    }
-    if ($base -eq '') { Emit-Error 'list: the mask must start with a literal qualifier (e.g. HERC01.*.JCL)' 2 }
+    $base = Get-MaskLiteralBase $mask
+    if (-not $base) { Emit-Error 'list: the mask must start with a literal qualifier (e.g. HERC01.*.JCL)' 2 }
 
-    $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
-    $names = Get-DatasetNames $out
+    Start-Logon
+    $names = @()
     if ($mask -match '[*%?]') {
-        $rx = Wildcard-ToRegex $mask
-        $names = @($names | Where-Object { $_ -match $rx })
-    }
-    if ($script:Json) {
-        $items = @()
-        foreach ($n in $names) { $items += [ordered]@{ kind = 'NONVSAM'; name = $n } }
-        Write-Output (ConvertTo-JsonCompact @($items))
+        $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
+        $re = Convert-MaskToRegex $mask
+        foreach ($n in (Get-DatasetNames $out)) { if ($n -match $re) { $names += $n } }
     } else {
-        if ($names.Count -eq 0) { Write-Output "(no datasets match $mask)" } else { $names | ForEach-Object { Write-Output $_ } }
+        # an exact name is asked for directly; "LISTC LEVEL" never returns the level itself
+        $out = ''
+        try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $mask) } catch { $out = '' }
+        if ($out -match '--RECFM' -and $out -notmatch 'NOT FOUND|NOT CATALOGED') {
+            $names = @($mask)
+        } else {
+            $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
+            $names = @(Get-DatasetNames $out)
+        }
+    }
+
+    if ($script:Json) {
+        if ($names.Count -eq 0) { Write-Output '[]'; return }
+        $items = @()
+        foreach ($n in $names) { $items += ('{{"kind":"NONVSAM","name":"{0}"}}' -f (ConvertTo-JsonEscape $n)) }
+        Write-Output ('[' + ($items -join ',') + ']')
+    } else {
+        if ($names.Count -gt 0) { foreach ($n in $names) { Write-Output $n } }
+        else { Write-Output ("(no datasets match {0})" -f $mask) }
     }
 }
 

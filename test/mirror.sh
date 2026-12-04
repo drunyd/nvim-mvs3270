@@ -31,14 +31,21 @@ mvs_tso() {
   out=$(mktemp)
   case "$cmd" in
     "LISTC LEVEL("*)
-      { local d
+      { local d lvl; lvl=$(printf '%s' "$cmd" | sed -E "s/^LISTC LEVEL\\('(.*)'\\)$/\\1/")
         for d in "$FAKE"/*; do
           [ -e "$d" ] || continue
           case "$d" in *.attrs) continue ;; esac
+          case "${d##*/}" in "$lvl".*) ;; *) continue ;; esac   # LEVEL lists strictly below
           if [ -d "$d" ]; then printf ' NONVSAM %s\n' "${d##*/}"
           else printf ' NONVSAM %s\n' "${d##*/}"; fi
         done; } > "$out" ;;
     "LISTDS '"*"' MEMBERS")
+      local dsn="${cmd#LISTDS \'}"; dsn="${dsn%%\'*}"
+      if [ ! -e "$FAKE/$dsn" ] && [ ! -d "$FAKE/$dsn" ] && [ ! -f "$FAKE/$dsn.attrs" ]; then
+        printf 'IKJ56707I DATA SET %s NOT FOUND\n' "$dsn" > "$out"
+        MVS_OUT="$out"; return 0
+      fi
+      
       local ds="${cmd#LISTDS \'}"
       ds="${ds%%\'*}"
       { printf ' %s\n --RECFM-LRECL-BLKSIZE-DSORG\n' "$ds"
@@ -49,6 +56,14 @@ mvs_tso() {
           local m
           for m in "$FAKE/$ds"/*; do [ -f "$m" ] && printf '   %s\n' "${m##*/}"; done
         fi; } > "$out" ;;
+    "LISTDS '"*)
+      local dsn3="${cmd#LISTDS \'}"; dsn3="${dsn3%%\'*}"
+      if [ -e "$FAKE/$dsn3" ] || [ -d "$FAKE/$dsn3" ] || [ -f "$FAKE/$dsn3.attrs" ]; then
+        printf ' %s\n --RECFM-LRECL-BLKSIZE-DSORG\n   %s\n --VOLUMES--\n   PUB003\n' \
+          "$dsn3" "$(fake_attrs "$dsn3")" > "$out"
+      else
+        printf 'IKJ56707I DATA SET %s NOT FOUND\n' "$dsn3" > "$out"
+      fi ;;
     "DELETE '"*)
       local spec="${cmd#DELETE \'}"; spec="${spec%\'*}"
       local ds="${spec%%(*}" mem=""
@@ -220,6 +235,23 @@ JSON=0
 check "put --json exits 0"                 '[ $rc = 0 ]'
 check "put --json uploaded the file"       'grep -q "JSON MODE" "$FAKE/HERC01.PRACTICE.COBOL/A"'
 check "put --json output is one JSON line" 'printf "%s" "$out" | grep -q "put" && printf "%s" "$out" | grep -q "HERC01.PRACTICE.COBOL/A"'
+
+echo "== an exact dataset name (no mask) works"
+( cmd_export 'HERC01.PRACTICE.JCL' ) > "$WORK/out_exact" 2>&1; rc=$?
+check "exact name exports"                '[ $rc = 0 ] && grep -q "3 downloaded" "$WORK/out_exact"'
+( cmd_export 'HERC01.PRACTICE.JCL' --list ) > "$WORK/out_exact_list" 2>&1
+check "exact name lists"                  'grep -q "HERC01.PRACTICE.JCL" "$WORK/out_exact_list"'
+( set -x; cmd_export 'HERC01.NOSUCH.DS' ) > "$WORK/out_missing" 2>&1; rc=$?
+check "a missing exact name is reported"  '[ $rc = 7 ] && grep -q "no dataset named HERC01.NOSUCH.DS" "$WORK/out_missing"'
+
+echo "== mvs list: exact name and prefix"
+eval "$(awk '/^cmd_list\(\)/,/^}$/' "$HERE/bin/mvs")"
+( cmd_list 'HERC01' ) > "$WORK/list_prefix" 2>&1
+check "list <prefix> lists what is below"  'grep -q "HERC01.PRACTICE.JCL" "$WORK/list_prefix"'
+( cmd_list "HERC01.PRACTICE.JCL" ) > "$WORK/list_exact" 2>&1
+check "list <exact name> returns it"       'grep -qx "HERC01.PRACTICE.JCL" "$WORK/list_exact"'
+( cmd_list 'HERC01.PRACTICE.LOG' ) > "$WORK/list_exact2" 2>&1
+check "list <exact PS> returns it"         'grep -qx "HERC01.PRACTICE.LOG" "$WORK/list_exact2"'
 
 echo "== forget: drop a dataset, keep it out of later exports"
 ( cmd_export 'HERC01.*' --force ) >/dev/null 2>&1

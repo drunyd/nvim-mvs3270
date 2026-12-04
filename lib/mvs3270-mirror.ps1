@@ -321,12 +321,14 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
     Initialize-Selection $include $exclude
 
     $names = @()
-    $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
     if ($mask -match '[*%?]') {
+        $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $base)
         $re = Convert-MaskToRegex $mask
         foreach ($n in (Get-DatasetNames $out)) { if ($n -match $re) { $names += $n } }
     } else {
-        foreach ($n in (Get-DatasetNames $out)) { if ($n -eq $mask) { $names += $n } }
+        # exact name: LISTC LEVEL lists what is BELOW it, never the entry itself, so the
+        # name is taken as given and LISTDS below decides whether it exists
+        $names = @($mask)
     }
 
     $state = @{
@@ -347,7 +349,12 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
         if (Test-MirrorIgnored $n '') { Write-Verbose2 ("skip {0} (forgotten)" -f $n); continue }
 
         $details = $null
-        try { $details = Invoke-TsoCommand ("LISTDS '{0}' MEMBERS" -f $n) } catch { $failed++; continue }
+        try { $details = Invoke-TsoCommand ("LISTDS '{0}' MEMBERS" -f $n) } catch { $failed++; if ($mask -eq $n) { Write-Info ("export: no dataset named {0}" -f $n) }; continue }
+        if ($details -match 'NOT FOUND|NOT CATALOGED|IKJ56707I') {
+            $failed++
+            if ($mask -eq $n) { Write-Info ("export: no dataset named {0}" -f $n) }
+            continue
+        }
         $attrs = Get-ListdsAttrs $details
         $members = Get-ListdsMembers $details
         $kind = 'PS'

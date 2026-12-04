@@ -512,12 +512,14 @@ cmd_export() {
   [ -s "$MVS_MANIFEST" ] && mirror_ignored > "$MIRROR_TMP/ignored.tsv"
   _sel_load "$include" "$exclude"
 
-  mvs_tso "LISTC LEVEL('$base')" || exit $?
   local names
   if printf '%s' "$mask" | grep -qE '[*%?]'; then
+    mvs_tso "LISTC LEVEL('$base')" || exit $?
     names=$(parse_dsnames < "$MVS_OUT" | grep -E "^$(mask_to_re "$mask")\$")
   else
-    names=$(parse_dsnames < "$MVS_OUT" | grep -xF "$mask")
+    # an exact name: "LISTC LEVEL('A.B.C')" lists what is *below* A.B.C and never A.B.C
+    # itself, so the name is taken as given and LISTDS (below) decides if it exists.
+    names="$mask"
   fi
 
   if [ "$listing" = 1 ]; then
@@ -529,7 +531,14 @@ cmd_export() {
       [ -n "$n" ] || continue
       _selected "$n" "" || continue
       _mirror_ignored "$n" "" && { _log "skip $n (forgotten)"; continue; }
-      mvs_tso "LISTDS '$n' MEMBERS" || continue
+      if ! mvs_tso "LISTDS '$n' MEMBERS"; then
+        [ "$mask" = "$n" ] && echo "export: no dataset named $n" >&2
+        continue
+      fi
+      if grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56707I' "$MVS_OUT"; then
+        [ "$mask" = "$n" ] && echo "export: no dataset named $n" >&2
+        continue
+      fi
       read -r recfm lrecl blk dsorg vol <<<"$(_listds_attrs "$MVS_OUT")"
       case "$dsorg" in *PO*) kind=PO ;; *) kind=PS ;; esac
       members=""
@@ -566,7 +575,10 @@ cmd_export() {
   local rc=0
   while IFS= read -r n; do
     [ -n "$n" ] || continue
-    mvs_tso "LISTDS '$n' MEMBERS" || { failed=$((failed+1)); rc=7; continue; }
+    if ! mvs_tso "LISTDS '$n' MEMBERS" || grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56707I' "$MVS_OUT"; then
+      [ "$mask" = "$n" ] && echo "export: no dataset named $n" >&2
+      failed=$((failed+1)); rc=7; continue
+    fi
     read -r recfm lrecl blk dsorg vol <<<"$(_listds_attrs "$MVS_OUT")"
     case "$dsorg" in *PO*) kind=PO ;; *) kind=PS ;; esac
     members=""

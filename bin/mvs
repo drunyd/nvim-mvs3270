@@ -163,14 +163,22 @@ cmd_list() {
     exit 2
   fi
 
-  mvs_tso "LISTC LEVEL('$base')" || exit $?
   local names
   if printf '%s' "$mask" | grep -qE '[*%?]'; then
+    mvs_tso "LISTC LEVEL('$base')" || exit $?
     local re; re="^$(mask_to_re "$mask")\$"
     _vlog "mask: $mask -> /$re/"
     names=$(parse_dsnames < "$MVS_OUT" | grep -E "$re")
   else
-    names=$(parse_dsnames < "$MVS_OUT")
+    # an exact name is asked for directly ("LISTC LEVEL" never returns the level itself);
+    # if that is not a dataset, the same string is used as a prefix, as before.
+    mvs_tso "LISTDS '$mask'" >/dev/null 2>&1
+    if grep -qiE -- '--RECFM' "$MVS_OUT" && ! grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT"; then
+      names="$mask"
+    else
+      mvs_tso "LISTC LEVEL('$base')" || exit $?
+      names=$(parse_dsnames < "$MVS_OUT")
+    fi
   fi
   if [ "$JSON" = 1 ]; then
     if [ -n "$names" ]; then json_list NONVSAM $names; else printf '[]\n'; fi

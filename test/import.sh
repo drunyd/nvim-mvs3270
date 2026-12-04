@@ -22,10 +22,11 @@ mvs_tso() {   # LISTDS / RENAME / DELETE / ALLOCATE
   local cmd="$1" out; out=$(mktemp)
   case "$cmd" in
     "LISTC LEVEL("*)
-      { local d
+      { local d lvl; lvl=$(printf '%s' "$cmd" | sed -E "s/^LISTC LEVEL\\('(.*)'\\)$/\\1/")
         for d in "$FAKE"/*; do
           [ -e "$d" ] || continue
           case "$d" in *.attrs) continue ;; esac
+          case "${d##*/}" in "$lvl".*) ;; *) continue ;; esac   # LEVEL lists strictly below
           printf ' NONVSAM ---------------------------------------- %s\n' "${d##*/}"
         done; } > "$out" ;;
     "LISTDS '"*)

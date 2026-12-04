@@ -50,9 +50,13 @@ function Enter-Ready { }
 function Test-HttpConsole { return $false }
 function Invoke-TsoCommand([string]$command) {
     if ($command -match "^LISTC LEVEL\('(.+)'\)") {
+        # like TSO: LEVEL lists what is strictly BELOW the level, never the level itself
+        $lvl = $Matches[1]
         $lines = @()
         foreach ($item in (Get-ChildItem -Path $fake | Where-Object { $_.Name -notlike '*.attrs' })) {
-            $lines += (' NONVSAM ---------------------------------------- ' + $item.Name)
+            if ($item.Name.StartsWith($lvl + '.')) {
+                $lines += (' NONVSAM ---------------------------------------- ' + $item.Name)
+            }
         }
         return ($lines -join "`n")
     }
@@ -141,6 +145,15 @@ $manifest = Get-Content (Join-Path $proj 'mvs/.mvs-mirror.json') -Raw
 Check 'manifest lists the forgotten list' ($manifest -match '"ignored"')
 $files = ([regex]::Matches($manifest, '"member": ')).Count
 Check ("manifest has 5 file records (got $files)") ($files -eq 5)
+
+Write-Output '== an exact dataset name (no mask)'
+Remove-Item -Recurse -Force (Join-Path $proj 'mvs') -ErrorAction SilentlyContinue
+Invoke-Export 'HERC01.PRACTICE.JCL' '' '' '' $false $false | Out-Null
+Check 'exact name exports'               (Test-Path (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/FIRST'))
+$outList = (Invoke-Export 'HERC01.PRACTICE.JCL' '' '' '' $false $true) -join "`n"
+Check 'exact name lists'                 ($outList -match 'HERC01.PRACTICE.JCL')
+$names = @(Get-DatasetNames (Invoke-TsoCommand "LISTC LEVEL('HERC01.PRACTICE.JCL')"))
+Check 'LEVEL does not return the level itself' (-not ($names -contains 'HERC01.PRACTICE.JCL'))
 
 Write-Output '== export --select (member ids only, as the plugin sends them)'
 Remove-Item -Recurse -Force (Join-Path $proj 'mvs')
