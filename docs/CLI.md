@@ -185,7 +185,8 @@ picker can be built from one logon. Binary datasets (`RECFM=U`, `VB`) are record
 Existing files are downloaded again only when their content differs (or with `--force`), and
 an overwritten local file is backed up under `$XDG_CACHE_HOME/mvs3270/backups/local/`.
 
-Exit codes: `0` ok, `7` some items failed (the rest were still transferred).
+Exit codes: `0` ok, `7` some items failed (the rest were still transferred), `130` cancelled on
+request (see §4.10).
 
 ### `status [--remote] [--select …] [--exclude …]`
 
@@ -412,6 +413,36 @@ Windows can write CRLF into the downloaded file, and an editor may write it back
 upload itself strips CR (`Cr=remove`), so the host content is identical. Hashing raw bytes on
 one platform and normalised bytes on the other turned a good two-phase write into
 "uploaded copy does not match" (v0.7.2).
+
+## 4.10 Progress events and cancellation
+
+A client that wants to show what is happening sets `MVS_PROGRESS=1`; the CLI then writes
+progress lines to **stderr**, one per line:
+
+```
+#session connect 192.168.1.142:3271
+#logon HERC01
+#dataset 1/1 HERC01.PRACTICE.JCL
+#tso LISTDS 'HERC01.PRACTICE.JCL' MEMBERS
+#file 1/3 HERC01.PRACTICE.JCL/FIRST
+#get HERC01.PRACTICE.JCL(FIRST)
+#logoff HERC01
+```
+
+Rule: **a line starting with `#` is a progress event** (`#<event> <text>`); every other stderr
+line is a warning or an error and must be shown as such. Events are additive — adding
+`#progress 12 42` later breaks nothing.
+
+Cancellation is a file, not a signal: the client sets `MVS_CANCEL_FILE=<path>` and creates that
+file to ask for a stop. Bulk commands (export, sync, upload) check it **between two items**,
+never during a transfer, so:
+
+- the current item finishes or is cleanly abandoned before anything else starts,
+- the session is still logged off (the normal exit path runs),
+- the exit code is `130`, and already-finished items stay recorded in the manifest.
+
+`sudo kill`/SIGTERM also works on Unix (the trap logs off), but the file is what works on both
+platforms and cannot leave a half-written member.
 
 ## 5. JSON output schemas
 

@@ -36,6 +36,11 @@ else
 fi
 
 echo
+echo "== :MvsTasks log (fake CLI)"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/tasks.lua')" -c 'qa!' || fail=1
+
+echo
 echo "== :MvsUpload panel (fake CLI)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/upload_panel.lua')" -c 'qa!' || fail=1

@@ -8,6 +8,16 @@ function M.setup(c)
   cfg = c or {}
 end
 
+--- Read/set one environment entry passed to the CLI (used by the task wrapper).
+function M.env(key)
+  return (cfg.env or {})[key]
+end
+
+function M.set_env(key, value)
+  cfg.env = cfg.env or {}
+  cfg.env[key] = value
+end
+
 function M.label()
   return cfg.label or (cfg.cmd and table.concat(cfg.cmd, " ")) or "mvs"
 end
@@ -32,7 +42,17 @@ function M.run(args, opts, cb)
     if v ~= nil then env[k] = v end
   end
 
-  local ok, proc = pcall(vim.system, cmd, { text = true, env = env }, function(res)
+  -- stream stderr while the command runs: lines starting with '#' are progress events,
+  -- everything else is a warning the task log shows as such
+  local function on_stderr(_, data)
+    if not data or data == "" then return end
+    vim.schedule(function()
+      local ok_tasks, tasks = pcall(require, "mvs3270.tasks")
+      if ok_tasks and tasks.is_running() then tasks.append(data) end
+    end)
+  end
+
+  local ok, proc = pcall(vim.system, cmd, { text = true, env = env, stderr = on_stderr }, function(res)
     vim.schedule(function()
       local out = res.stdout or ""
       local err = res.stderr or ""

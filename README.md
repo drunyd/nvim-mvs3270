@@ -88,7 +88,7 @@ return {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
       "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsUpload",
-      "MvsConfig", "MvsReload", "MvsHealth",
+      "MvsTasks", "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
       { "<leader>m",  "",                    desc = "+mvs" },
@@ -114,6 +114,7 @@ return {
       { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
       { "<leader>mc", "<cmd>MvsConfig<cr>",  desc = "mvs3270 config" },
       { "<leader>mh", "<cmd>MvsHealth<cr>",  desc = "Connection check" },
+      { "<leader>mT", "<cmd>MvsTasks<cr>",   desc = "Task log (progress / cancel)" },
     },
     opts = {},                   -- == require("mvs3270").setup({})
   },
@@ -678,6 +679,53 @@ shows what you parked, and hand-editing them is fine.
 
 Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 
+## Seeing what is running: `:MvsTasks`
+
+Every bulk operation — export, sync, push, put — shows a task log in a split at the bottom while
+it runs, and keeps it afterwards:
+
+```
+ MVS tasks — export HERC01.PRACTICE.JCL   done
+ q close   c clear   f follow   x cancel the running command
+ 17:34:36  session  connect 192.168.1.142:3271
+ 17:34:38  logon    HERC01
+ 17:34:38  dataset  1/1 HERC01.PRACTICE.JCL
+ 17:34:39  file     1/3 HERC01.PRACTICE.JCL/FIRST
+ 17:34:39  get      HERC01.PRACTICE.JCL(FIRST)
+ ...
+ 17:34:40  logoff   HERC01
+ 17:34:41  ✓ 3 downloaded
+```
+
+The lines come from the CLI (`MVS_PROGRESS=1`), which writes `#<event> <text>` to stderr between
+every step: session, logon, each dataset, each file, each transfer, logoff. Anything on stderr
+that is not an event shows as `! warning`, so a problem is visible where it happened.
+
+| key | does |
+|---|---|
+| `q` | close the window (the log is kept) |
+| `c` | clear it |
+| `f` | toggle follow (auto-scroll) |
+| `x` | **cancel** the running command |
+
+Cancelling is safe by construction: the plugin drops a file, the CLI checks it **between two
+items** — never during a transfer — so the current file finishes, the session is logged off
+normally (your userid is never left stranded), finished items stay in the manifest, and the
+command exits with code 130.
+
+`:MvsTasks` reopens the window at any time. The same state is available as a one-line
+statusline item:
+
+```lua
+-- Lualine
+{ function() return require("mvs3270").status_line() end }
+-- or plain
+vim.o.statusline = vim.o.statusline .. "%{v:lua.require'mvs3270'.status_line()}"
+```
+
+The plugin appends that item to the default `statusline` by itself (`statusline = false` in
+`setup()` disables it); with lualine/heirline you add the component instead.
+
 ## Commands
 
 | Command | Does |
@@ -699,6 +747,7 @@ Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsUpload` | upload panel: the `stage` plan, hold/map rows, one `<CR>` to push |
+| `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
 
 Creating a dataset is deliberately **not** a plugin command: `mvs alloc HERC01.NEW.PDS --like
 HERC01.PRACTICE.JCL` catalogues it (TSO `ALLOCATE … NEW CATALOG`) and then `mvs export` registers
@@ -731,6 +780,7 @@ vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .m
 
 vim.keymap.set("n", "<leader>mm", "<cmd>MvsMessages<cr>", { desc = "MVS: last messages" })
 vim.keymap.set("n", "<leader>mh", "<cmd>MvsHealth<cr>",   { desc = "MVS: connection check" })
+vim.keymap.set("n", "<leader>mT", "<cmd>MvsTasks<cr>",    { desc = "MVS: task log" })
 vim.keymap.set("n", "<leader>mc", "<cmd>MvsConfig<cr>",   { desc = "MVS: config" })
 ```
 

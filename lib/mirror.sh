@@ -8,6 +8,12 @@
 # Metadata: <mirror root>/.mvs-mirror.json  (line-oriented JSON, one record per line,
 #           written by us and parsed with fixed patterns - no jq dependency)
 
+
+# Progress/cancel primitives live in lib/session.sh; keep these modules usable on their own
+# (the offline tests source them without a session).
+command -v _progress >/dev/null 2>&1 || _progress() { :; }
+command -v _cancel_requested >/dev/null 2>&1 || _cancel_requested() { return 1; }
+
 MVS_MIRROR=${MVS_MIRROR:-mvs}                 # mirror root, relative to the cwd
 MVS_MANIFEST=""                               # resolved by mirror_init
 MVS_MIRROR_AUTOSAVE=${MVS_MIRROR_AUTOSAVE:-1}
@@ -573,8 +579,16 @@ cmd_export() {
 
   local got=0 skipped=0 failed=0 same=0 n attrs recfm lrecl blk dsorg vol kind members m id local tmp sha
   local rc=0
+  local total_n; total_n=$(printf '%s\n' "$names" | grep -c . || true)
+  local done_n=0
   while IFS= read -r n; do
     [ -n "$n" ] || continue
+    done_n=$((done_n + 1))
+    _progress dataset "$done_n/$total_n $n"
+    if _cancel_requested; then
+      _progress cancel "stopped after $((done_n - 1))/$total_n dataset(s)"
+      failed=$((failed+1)); rc=130; break
+    fi
     if ! mvs_tso "LISTDS '$n' MEMBERS" || grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56707I' "$MVS_OUT"; then
       [ "$mask" = "$n" ] && echo "export: no dataset named $n" >&2
       failed=$((failed+1)); rc=7; continue
@@ -583,6 +597,8 @@ cmd_export() {
     case "$dsorg" in *PO*) kind=PO ;; *) kind=PS ;; esac
     members=""
     [ "$kind" = PO ] && members=$(_listds_members "$MVS_OUT")
+    local mtotal=1 mdone=0
+    [ "$kind" = PO ] && mtotal=$(printf '%s\n' "$members" | grep -c . || true)
 
     # a dataset that is not selected and has no selected member is skipped entirely
     if _mirror_ignored "$n" ""; then
@@ -620,7 +636,8 @@ cmd_export() {
         id="$n/$m"
         local="$MVS_MIRROR/$id"
         tmp=$(mktemp)
-        if ! xfer_get "$n($m)" "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+        _progress file "$((mdone + 1))/$mtotal $id"
+        if ! xfer_get "$n($m)" "$tmp" || [ ! -s "$tmp" ]; then
           rm -f "$tmp"
           printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
           failed=$((failed+1)); rc=7; _log "failed $id"
@@ -632,6 +649,7 @@ cmd_export() {
           skipped=$((skipped+1)); _log "skip $id: binary content"
           continue
         fi
+        mdone=$((mdone + 1))
         sha=$(sha256sum "$tmp" | awk '{print $1}')
         if [ -f "$local" ] && [ "$(sha256sum "$local" | awk '{print $1}')" = "$sha" ] && [ "$force" = 0 ]; then
           rm -f "$tmp"; same=$((same+1)); _log "same $id"
@@ -649,7 +667,8 @@ cmd_export() {
       id="$n"; local="$MVS_MIRROR/$n"
       _selected "$n" "" || { _log "skip $id (not selected)"; continue; }
       tmp=$(mktemp)
-      if ! xfer_get "$n" "$tmp" 2>/dev/null || [ ! -s "$tmp" ]; then
+      _progress file "1/1 $id"
+      if ! xfer_get "$n" "$tmp" || [ ! -s "$tmp" ]; then
         rm -f "$tmp"
         printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
         failed=$((failed+1)); rc=7; _log "failed $id"
@@ -985,7 +1004,8 @@ cmd_sync() {
   need_pass
   mvs_login || { rm -f "$work"; _sel_free; exit $?; }
 
-  local pushed=0 failed=0 conflicts=0 rc=0
+  local pushed=0 failed=0 conflicts=0 rc=0 total_n done_n=0
+  total_n=$(awk 'END{print NR}' "$work")
   while IFS=$'\t' read -r id kind local sha mem; do
     [ -n "$id" ] || continue
     [ "$sha" = "-" ] && sha=""
@@ -999,6 +1019,13 @@ cmd_sync() {
       spec="$id"
     fi
     [ -n "$sha" ] && [ "$sha" = "-" ] && sha=""
+    done_n=$((done_n + 1))
+    _progress file "$done_n/$total_n $id"
+    if _cancel_requested; then
+      _progress cancel "stopped after $((done_n - 1))/$total_n file(s)"
+      failed=$((failed + 1)); rc=130
+      break
+    fi
     _log "sync $id (expect ${sha:-none}, two-phase=$two)"
     if mirror_put_one "$spec" "$local" "$sha" "$force" "$two"; then
       pushed=$((pushed+1))

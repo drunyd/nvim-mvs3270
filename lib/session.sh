@@ -123,6 +123,39 @@ mvs_diag() { # mvs_diag <message> - record an error and context
 }
 
 _log()  { [ "${MVS_QUIET:-0}" = 1 ] || printf '%s\n' "$*" >&2; }
+
+# Progress events for a client that shows a task log: lines starting with '#' on stderr.
+# Everything else on stderr stays a warning/error, so a terminal user still sees only noise.
+MVS_PROGRESS=${MVS_PROGRESS:-0}
+MVS_CANCEL_FILE=${MVS_CANCEL_FILE:-}
+
+_progress() { # _progress <event> <text...>
+  [ "$MVS_PROGRESS" = 1 ] || return 0
+  local ev="$1"; shift
+  printf '#%s %s\n' "$ev" "$*" >&2
+  _log_add "#$ev $*"
+  return 0
+}
+
+# Cancel: a client drops a file and the CLI stops at the next safe point - between two
+# transfers, never mid-one - so the session is still logged off and nothing is half-written.
+_cancel_set=0
+_cancel_requested() {
+  [ -n "$MVS_CANCEL_FILE" ] && [ -e "$MVS_CANCEL_FILE" ]
+}
+
+_cancel_check() { # returns 130 when the client asked to stop
+  if [ "$_cancel_set" = 0 ] && _cancel_requested; then
+    _cancel_set=1
+    _progress cancel "requested by the client"
+    _log "cancel requested - stopping after the current item"
+    return 130
+  fi
+  return 0
+}
+
+CANCELLED=0
+_cancel_abort() { CANCELLED=1; }
 _vlog() { [ "${MVS_VERBOSE:-0}" = 1 ] && printf '[mvs] %s\n' "$*" >&2 || true; }
 
 # ---------------------------------------------------------------- optional HTTP console
@@ -188,6 +221,7 @@ LOGGED_OFF_PAT='Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version'
 # ---------------------------------------------------------------- emulator
 session_start() {
   if [ -n "$MVS_ATTACH" ]; then
+    _progress session "attach to script port $MVS_ATTACH"
     _mvs_port=$MVS_ATTACH
     export X3270PORT=$_mvs_port
     _mvs_attached=1
@@ -205,6 +239,7 @@ session_start() {
   else
     _mvs_port=$MVS_SP
   fi
+  _progress session "connect $MVS_HOST:$MVS_PORT${MVS_TLS_NAME:+ (tls $MVS_TLS_NAME)}"
   local emu_log="$MVS_CACHE/emulator-$_mvs_port.log"
   local hostarg="$MVS_HOST"
   [ -n "$MVS_TLS_NAME" ] && hostarg="$MVS_HOST=$MVS_TLS_NAME"
@@ -617,6 +652,7 @@ mvs_login() {
       fi
     fi
     _mvs_login_ts=$(date +%H.%M.%S)
+    _progress logon "$MVS_USER"
     _mvs_logged_on=1
     return 0
   fi
@@ -652,6 +688,7 @@ mvs_login() {
   fi
 
   _mvs_login_ts=$(date +%H.%M.%S)
+  _progress logon "$MVS_USER"
   if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
     act 'PF(3)'
     _wait_pat "$MVS_READY_PATTERN" 5000 || true
@@ -744,6 +781,7 @@ mvs_logoff() {
   fi
 
   _mvs_logged_on=0
+  _progress logoff "$MVS_USER"
   if [ "$ok" = 1 ]; then
     _vlog "logoff confirmed"
   elif _http_available; then
@@ -792,6 +830,7 @@ _clear_reenter() { # answer a "REENTER -" prompt, leaving a command prompt behin
 
 mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
   mvs_login || return $?
+  _progress tso "$1"
   mvs_ready
   act "String(\"$1\")"
   act Enter
@@ -858,6 +897,7 @@ mvs_tso_ok() {
 # ---------------------------------------------------------------- transfers
 xfer_get() { # xfer_get <DS(MEM)> <localfile>
   local host="$1" local="$2"
+  _progress get "$host"
   mvs_ready
   rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
   act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"
@@ -865,6 +905,7 @@ xfer_get() { # xfer_get <DS(MEM)> <localfile>
 
 xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]
   local host="$1" local="$2" extra="${3:-}"
+  _progress put "$host"
   mvs_ready
   act "Transfer(Direction=send,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace${extra:+,$extra})"
 }

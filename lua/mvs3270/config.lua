@@ -21,6 +21,7 @@ M.defaults = {
   login_profile = nil,      -- tk4 | tk5 | vtam_applid, used when there is no script
   applid = nil,             -- ${APPLID} in a script / the vtam_applid profile
   login_timeout = nil,      -- ms a wait: step may take (default 10000)
+  statusline = true,        -- append the task status to the statusline
   ready_pattern = nil,      -- what counts as a command prompt (default: READY)
   logon_enter_limit = nil,  -- Enters without a screen change before giving up (default 3)
   -- session
@@ -63,7 +64,7 @@ M.groups = {
   cli = { kind = "cli_kind", path = "cli_path", command = "cli_command",
           page_delay = "page_delay", log_lines = "log_lines" },
   emulator = { binary = "emulator" },
-  ui = { notifier = "notifier" },
+  ui = { notifier = "notifier", statusline = "statusline" },
 }
 
 local BOOL_KEYS = { two_phase = true, backup = true, mirror_autosave = true,

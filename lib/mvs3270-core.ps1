@@ -82,6 +82,22 @@ if (-not (Test-Path $script:S.CacheDir)) { New-Item -ItemType Directory -Path $s
 $script:S.LogFile = Join-Path $script:S.CacheDir 'last.log'
 $script:S.LogPrev = Join-Path $script:S.CacheDir 'last.log.prev'
 
+# Progress events for a client that shows a task log: lines starting with '#' on stderr.
+# Everything else on stderr stays a warning/error.
+$script:S.Progress = ($env:MVS_PROGRESS -eq '1')
+$script:S.CancelFile = $env:MVS_CANCEL_FILE
+function Write-Progress2([string]$ev, [string]$text) {
+    if (-not $script:S.Progress) { return }
+    [Console]::Error.WriteLine(('#{0} {1}' -f $ev, $text))
+    Add-Log ('#{0} {1}' -f $ev, $text)
+}
+# Cancel: the client drops a file and the CLI stops between two items, never mid-transfer,
+# so the session is still logged off and nothing is half written.
+function Test-CancelRequested {
+    if (-not $script:S.CancelFile) { return $false }
+    return (Test-Path $script:S.CancelFile)
+}
+
 function Write-Verbose2($msg) { if ($script:S.Verbose) { [Console]::Error.WriteLine("[mvs] $msg") } }
 function Write-Info($msg)     { if (-not $script:S.Quiet) { [Console]::Error.WriteLine($msg) } }
 
@@ -223,6 +239,8 @@ function Start-EmulatorProcess {
     $spArgs = @{ FilePath = $exe; ArgumentList = $argList; PassThru = $true
                  RedirectStandardOutput = $outLog; RedirectStandardError = $errLog }
     if ($env:OS -eq 'Windows_NT') { $spArgs['WindowStyle'] = 'Hidden' }
+    Write-Progress2 'session' ('connect {0}:{1}{2}' -f $script:S.Host, $script:S.Port,
+        $(if ($script:S.TlsName) { ' (tls ' + $script:S.TlsName + ')' } else { '' }))
     $script:S.Proc = Start-Process @spArgs
     Add-Log ("emulator: {0} {1} (log {2})" -f $exe, ($argList -join ' '), $errLog)
 
@@ -268,6 +286,7 @@ function Stop-Session {
     }
     $script:S.ScriptPort = 0
     $script:S.Started = $false
+    Write-Progress2 'logoff' $script:S.User
     $script:S.LoggedOn = $false
 }
 
@@ -432,6 +451,7 @@ function Start-Logon {
                 }
             }
             $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
+            Write-Progress2 'logon' $script:S.User
             $script:S.LoggedOn = $true
             return
         }
@@ -467,6 +487,7 @@ function Start-Logon {
     }
 
     $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
+    Write-Progress2 'logon' $script:S.User
     if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
         [void](Invoke-Action 'PF(3)')
         [void](Wait-Pattern 'READY' 5000)
@@ -540,6 +561,7 @@ function Stop-Logon {
     } catch {
         Write-Info ("WARNING: logoff failed: {0}" -f $_.Exception.Message)
     }
+    Write-Progress2 'logoff' $script:S.User
     $script:S.LoggedOn = $false
 }
 
@@ -834,6 +856,7 @@ function Invoke-LoginScript {
 # ------------------------------------------------------------------ TSO
 function Invoke-TsoCommand([string]$command) {
     Start-Logon
+    Write-Progress2 'tso' $command
     Enter-Ready
     [void](Invoke-Action ('String("{0}")' -f $command))
     [void](Invoke-Action 'Enter')
@@ -865,6 +888,7 @@ function Format-TransferOption([string]$name, [string]$value) {
 }
 
 function Transfer-Get([string]$spec, [string]$localFile) {
+    Write-Progress2 'get' $spec
     Enter-Ready
     if (Test-Path $localFile) { Remove-Item -Force $localFile }
     $arg = Format-TransferOption 'HostFile' ("'{0}'" -f $spec)
@@ -874,6 +898,7 @@ function Transfer-Get([string]$spec, [string]$localFile) {
 }
 
 function Transfer-Put([string]$spec, [string]$localFile) {
+    Write-Progress2 'put' $spec
     Enter-Ready
     $arg = Format-TransferOption 'HostFile' ("'{0}'" -f $spec)
     $action = 'Transfer(Direction=send,{0},LocalFile={1},Mode=ascii,Cr=remove,Exist=replace)' -f $arg, $localFile

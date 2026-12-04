@@ -406,8 +406,16 @@ function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dr
     # 2. files
     $uploaded = 0; $failed = 0
     $records = @()
+    $total = $work.Count; $doneN = 0
     $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     foreach ($r in $work) {
+        $doneN++
+        Write-Progress2 'file' ('{0}/{1} {2}' -f $doneN, $total, $r.Local)
+        if (Test-CancelRequested) {
+            Write-Progress2 'cancel' ('stopped after {0}/{1} file(s)' -f ($doneN - 1), $total)
+            $failed++
+            break
+        }
         $file = Join-Path $root $r.Local
         # the file is renamed to its member name only AFTER a successful upload: renaming
         # first leaves an empty or half-moved file behind when the transfer fails

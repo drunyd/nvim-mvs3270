@@ -343,7 +343,15 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
     $firstJson = $true
     if ($listOnly -and $script:Json) { Write-StdoutRaw ('{{"mask":"{0}","datasets":[' -f $mask) }
 
+    $total = $names.Count; $doneN = 0
     foreach ($n in $names) {
+        $doneN++
+        Write-Progress2 'dataset' ('{0}/{1} {2}' -f $doneN, $total, $n)
+        if (Test-CancelRequested) {
+            Write-Progress2 'cancel' ('stopped after {0}/{1} dataset(s)' -f ($doneN - 1), $total)
+            $failed++
+            break
+        }
         # NB: do not skip on Test-Selected here - --select may name only members of this
         # dataset, and the list of members is not known before LISTDS.
         if (Test-MirrorIgnored $n '') { Write-Verbose2 ("skip {0} (forgotten)" -f $n); continue }
@@ -638,7 +646,15 @@ function Invoke-MirrorSync([string]$include, [string]$exclude, [bool]$force, [bo
     Start-Logon
 
     $pushed = 0; $failed = 0; $conflicts = 0
+    $total = $work.Count; $doneN = 0
     foreach ($w in $work) {
+        $doneN++
+        Write-Progress2 'file' ('{0}/{1} {2}' -f $doneN, $total, $w.Id)
+        if (Test-CancelRequested) {
+            Write-Progress2 'cancel' ('stopped after {0}/{1} file(s)' -f ($doneN - 1), $total)
+            $failed++
+            break
+        }
         $spec = $w.Id
         if ($w.Kind -eq 'MEM') { $spec = ($w.Ds + '(' + $w.Member + ')') }
         $two = ($w.Kind -eq 'MEM')

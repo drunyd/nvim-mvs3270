@@ -11,6 +11,12 @@
 # Nothing is renamed or truncated to fit MVS: a name that is not legal is "unmapped" and is
 # never uploaded until it is mapped.
 
+
+# Progress/cancel primitives live in lib/session.sh; keep these modules usable on their own
+# (the offline tests source them without a session).
+command -v _progress >/dev/null 2>&1 || _progress() { :; }
+command -v _cancel_requested >/dev/null 2>&1 || _cancel_requested() { return 1; }
+
 IMP_TMP=""
 IMP_HOLD=""
 IMP_MAP=""
@@ -536,7 +542,8 @@ cmd_upload() {
   done < "$IMP_TMP/create.tsv"
 
   # 2. the files
-  local uploaded=0 failed=0 now spec id memdash bytes
+  local uploaded=0 failed=0 now spec id memdash bytes total_n done_n=0
+  total_n=$(awk 'END{print NR}' "$work")
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   : > "$IMP_TMP/done.tsv"
   while IFS=$'\t' read -r rel ds mem kind dstate ddcb expect; do
@@ -551,6 +558,13 @@ cmd_upload() {
       if [ "$dir_rel" = "$rel" ]; then newrel="$mem"; else newrel="$dir_rel/$mem"; fi
     fi
     spec="$ds"; [ -n "$mem" ] && spec="$ds($mem)"
+    done_n=$((done_n + 1))
+    _progress file "$done_n/$total_n $spec"
+    if _cancel_requested; then
+      _progress cancel "stopped after $((done_n - 1))/$total_n file(s)"
+      failed=$((failed + 1))
+      break
+    fi
     _log "upload: $rel -> $spec (expect ${expect:-none})"
     if mirror_put_one "$spec" "$MVS_MIRROR/$rel" "$expect" "$force" "$([ "$kind" = MEM ] && echo 1 || echo 0)"; then
       sha="$PUT_SHA"; bytes=$(wc -c < "$MVS_MIRROR/$rel")

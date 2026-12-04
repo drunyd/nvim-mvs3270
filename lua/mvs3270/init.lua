@@ -8,6 +8,7 @@ local buf = require("mvs3270.buf")
 local project = require("mvs3270.project")
 local config = require("mvs3270.config")
 local picker = require("mvs3270.picker")
+local tasks = require("mvs3270.tasks")
 
 local sync_cli   -- forward declaration (defined after the project loader)
 
@@ -15,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.11.1"
+M.version = "0.12.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -37,6 +38,7 @@ function M.setup(opts)
   end
   M.reload_project()      -- project file overrides setup() for the keys it sets
   sync_cli()
+  M.setup_statusline()
   M.setup_autosave()
   M.setup_filetypes()
   -- follow the buffer/cwd, so :MvsConfig is right in any project (and after :cd)
@@ -484,6 +486,9 @@ M.export_list = with_pass(function(mask, cb)
 end)
 
 --- export the given ids (dataset names and/or DS/MEMBER) - one session.
+--- A bulk command that stopped because the user cancelled (exit 130).
+function M.cancelled(code) return code == 130 end
+
 M.export_run = with_pass(function(mask, ids, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
@@ -527,6 +532,26 @@ M.sync = with_pass(function(ids, opts, cb)
     cb(res, nil, 0)
   end)
 end)
+
+--- Run `fn(env)` as a visible task: the task window shows the CLI's progress events.
+function M.with_task(label, fn, opts)
+  local extra = tasks.start(label, opts)
+  local saved = {}
+  for k, v in pairs(extra) do
+    saved[k] = cli.env(k)
+    cli.set_env(k, v)
+  end
+  local function done(summary, ok)
+    for k, _ in pairs(extra) do cli.set_env(k, saved[k]) end
+    tasks.finish(summary, ok)
+  end
+  local ok, err = pcall(fn, done)
+  if not ok then
+    done(tostring(err), false)
+    return nil, err
+  end
+  return true
+end
 
 --- The upload plan for the mirror folder (same as `mvs stage`).
 M.stage = with_pass(function(opts, cb)
@@ -597,12 +622,21 @@ function M.export_flow(mask)
     picker.multi(rows, { title = "export " .. (mask or "all") }, function(ids)
       if not ids then return end
       if #ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
-      notify(("exporting %d item(s) ..."):format(#ids))
-      M.export_run(mask, ids, {}, function(res, e2, c2)
-        if not res then
-          return notify(("export failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
-        end
-        bulk_notify(res)
+      M.with_task(("export %s (%d)"):format(mask or "all", #ids), function(done)
+        M.export_run(mask, ids, {}, function(res, e2, c2)
+          if not res then
+            if M.cancelled(c2) then
+              done("cancelled", false)
+              return notify("export cancelled", vim.log.levels.WARN)
+            end
+            done(("export failed: %s"):format(e2 or c2), false)
+            return notify(("export failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+          end
+          local summary = ("%d downloaded, %d unchanged, %d skipped, %d failed")
+            :format(res.got or 0, res.same or 0, res.skipped or 0, res.failed or 0)
+          done(summary, (res.failed or 0) == 0)
+          bulk_notify(res)
+        end)
       end)
     end)
   end)
@@ -654,15 +688,23 @@ function M.sync_flow(opts, cb)
     picker.multi(rows, { title = "push to MVS" }, function(ids)
       if not ids then return cb(nil) end
       if #ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
-      notify(("pushing %d file(s) ..."):format(#ids))
-      M.sync(ids, opts, function(sres, e2, c2)
-        if not sres then
-          return notify(("sync failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
-        end
-        notify(("pushed %d, failed %d, conflicts %d"):format(
-          sres.pushed or 0, sres.failed or 0, sres.conflicts or 0),
-          (sres.failed or 0) + (sres.conflicts or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
-        cb(sres)
+      M.with_task(("push %d file(s)"):format(#ids), function(done)
+        M.sync(ids, opts, function(sres, e2, c2)
+          if not sres then
+            if M.cancelled(c2) then
+              done("cancelled", false)
+              return notify("sync cancelled", vim.log.levels.WARN)
+            end
+            done(("sync failed: %s"):format(e2 or c2), false)
+            return notify(("sync failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+          end
+          local summary = ("pushed %d, failed %d, conflicts %d")
+            :format(sres.pushed or 0, sres.failed or 0, sres.conflicts or 0)
+          done(summary, (sres.failed or 0) + (sres.conflicts or 0) == 0)
+          notify(summary, (sres.failed or 0) + (sres.conflicts or 0) > 0
+            and vim.log.levels.WARN or vim.log.levels.INFO)
+          cb(sres)
+        end)
       end)
     end)
   end)
@@ -739,6 +781,7 @@ end
 --- :MvsPut - push the current file (used by hand, and by the save hook).
 function M.put_file(path, opts)
   opts = opts or {}
+  M.with_task(("put %s"):format(vim.fs.basename(path)), function(done)
   M.put(path, opts, function(res, err, code)
     if not res then
       if code == 6 then
@@ -747,7 +790,9 @@ function M.put_file(path, opts)
       end
       return notify(("put failed: %s"):format(err or code), vim.log.levels.ERROR)
     end
+    done(("uploaded %s (%s)"):format(res.put, res.mode), true)
     notify(("put %s (%s)"):format(res.put, res.mode))
+  end)
   end)
 end
 
@@ -775,6 +820,18 @@ M.setup_filetypes = function()
     group = grp, callback = function(args) apply(args.buf) end,
   })
 end
+
+--- Add the task status to the statusline, unless the user has one of their own (lualine,
+--- heirline, ...) and prefers a component.  `statusline = false` disables it.
+function M.setup_statusline()
+  if M.config.statusline == false then return end
+  local item = "%{v:lua.require'mvs3270'.status_line()}"
+  if vim.o.statusline:find(item, 1, true) then return end
+  vim.o.statusline = vim.o.statusline .. item
+end
+
+--- The one-line task status for a statusline / winbar ("" when idle).
+function M.status_line() return tasks.status_line() end
 
 --- Install the "saving a mirrored file pushes it back" hook.
 function M.setup_autosave()

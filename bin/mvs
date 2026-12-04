@@ -124,7 +124,7 @@ need_pass() {
 
 record_exit() {
   local code=$?
-  if [ "$code" -ne 0 ]; then
+  if [ "$code" -ne 0 ] && [ "$code" -ne 130 ]; then   # 130 = cancelled on request
     mvs_diag "exit $code"
     echo "details: $PROG log" >&2
   fi

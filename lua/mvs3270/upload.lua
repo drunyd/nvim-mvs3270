@@ -263,15 +263,22 @@ local function do_upload(st)
   if vim.fn.confirm(msg, "&Yes\n&No", 1) ~= 1 then return end
 
   local m = require("mvs3270")
-  m.notify(("uploading %d item(s) ..."):format(#ids))
-  m.upload(ids, {}, function(res, err, code)
-    if not res then
-      return m.notify(("upload failed: %s"):format(err or code), vim.log.levels.ERROR)
-    end
-    m.notify(("uploaded %d, failed %d, datasets created %d"):format(
-      res.uploaded or 0, res.failed or 0, res.created or 0),
-      (res.failed or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
-    M.refresh(st)
+  m.with_task(("upload %d item(s)"):format(#ids), function(done)
+    m.upload(ids, {}, function(res, err, code)
+      if not res then
+        if code == 130 then
+          done("cancelled", false)
+          return m.notify("upload cancelled", vim.log.levels.WARN)
+        end
+        done(("upload failed: %s"):format(err or code), false)
+        return m.notify(("upload failed: %s"):format(err or code), vim.log.levels.ERROR)
+      end
+      local summary = ("uploaded %d, failed %d, datasets created %d")
+        :format(res.uploaded or 0, res.failed or 0, res.created or 0)
+      done(summary, (res.failed or 0) == 0)
+      m.notify(summary, (res.failed or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+      M.refresh(st)
+    end)
   end)
 end
 

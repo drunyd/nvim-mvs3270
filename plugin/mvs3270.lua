@@ -118,3 +118,8 @@ vim.api.nvim_create_user_command("MvsUpload", function()
   ensure_setup()
   require("mvs3270.upload").open()
 end, { desc = "Upload panel: the plan for the mirror folder, hold/map/upload" })
+
+vim.api.nvim_create_user_command("MvsTasks", function()
+  ensure_setup()
+  require("mvs3270.tasks").open()
+end, { desc = "Task log: what is running and at which stage" })
