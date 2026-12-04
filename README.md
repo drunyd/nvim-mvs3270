@@ -40,6 +40,9 @@ added without touching the plugin (`docs/CLI.md` §7).
 
 **General**
 
+- `:MvsTasks` — a live task log in a split at the bottom: session, logon, each dataset and file,
+  transfers, logoff, and a summary. `x` cancels between items, so your userid is never stranded.
+  A one-line status is available for the statusline too.
 - Per-folder `.mvs3270` config: which machine, which userid, which password, which mask.
 - Describes the **login path** when a system is unusual: a login script (VTAM `LOGON APPLID(...)`,
   one panel with several fields, …) or a profile, see
@@ -69,7 +72,7 @@ Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
 ```lua
 {
   "drunyd/nvim-mvs3270",
-  version = "^0.9",              -- latest tag series; omit it to follow `main`
+  version = "^0.12",             -- latest tag series; omit it to follow `main`
   main = "mvs3270",              -- -> require("mvs3270").setup(opts)
   opts = {},
 }
@@ -82,7 +85,7 @@ first use, keymaps included):
 return {
   {
     "drunyd/nvim-mvs3270",
-    version = "^0.9",            -- 0.9.x = local-file import (stage/upload), alloc, PS parity
+    version = "^0.12",           -- 0.12.x = task log + safe cancel, import, TLS, login scripts
     main = "mvs3270",
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
@@ -121,22 +124,57 @@ return {
 }
 ```
 
-With the panel: `:MvsUpload` (a view over `mvs stage`, see below), or the same thing from the shell:
+That is the whole spec — bulk work opens the `:MvsTasks` split by itself, and the plugin appends a
+one-line task status to the default `statusline`. With **lualine** (LazyVim's default) the global
+statusline is replaced, so add the same function as a component:
 
-```sh
-mvs stage      # plan: every local file, its target, which datasets would be created
-mvs upload     # create + push in one session
+```lua
+-- lua/plugins/lualine.lua  (or wherever lualine is configured)
+return {
+  "nvim-lualine/lualine.nvim",
+  opts = function(_, opts)
+    opts.sections = opts.sections or {}
+    opts.sections.lualine_x = opts.sections.lualine_x or {}
+    table.insert(opts.sections.lualine_x, 1, function()
+      return require("mvs3270").status_line()   -- "" when idle
+    end)
+  end,
+}
 ```
 
 > **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
 > `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
-> logon route; `^0.7` has no `alloc`; `^0.8` has no local-file import (`mvs stage` /
-> `mvs upload`) and no JCL dataset creation. Use `^0.9` (or drop `version`).
+> logon route; `^0.7` has no `alloc`; `^0.8` has no local-file import and no JCL dataset
+> creation; `^0.9`/`^0.10` have no login scripts, TLS names or `:MvsTasks`. Use `^0.12` (or drop
+> `version`).
 
 Developing locally, point lazy at the checkout instead:
 
 ```lua
 { dir = "~/projects/mainframe/nvim-mvs3270", name = "nvim-mvs3270", dev = true }
+```
+
+### Smallest useful config (no LazyVim)
+
+```lua
+-- lua/plugins/mvs.lua  (lazy.nvim) - or paste the require() into init.lua
+return {
+  {
+    "drunyd/nvim-mvs3270",
+    version = "^0.12",
+    main = "mvs3270",
+    cmd = { "MvsList", "MvsEdit", "MvsWrite", "MvsExport", "MvsStatus",
+            "MvsSync", "MvsPut", "MvsUpload", "MvsTasks", "MvsConfig", "MvsHealth" },
+    keys = {
+      { "<leader>me", "<cmd>MvsEdit<cr>",   desc = "MVS: edit member" },
+      { "<leader>mg", "<cmd>MvsExport<cr>", desc = "MVS: bulk get" },
+      { "<leader>mu", "<cmd>MvsUpload<cr>", desc = "MVS: upload panel" },
+      { "<leader>mp", "<cmd>MvsSync<cr>",   desc = "MVS: push changes" },
+      { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
+    },
+    opts = {},          -- host/user/pass and everything else: .mvs3270
+  },
+}
 ```
 
 ### Plain `vim.pack` / `:packadd`
@@ -171,6 +209,14 @@ Or work on whole datasets as files:
 :w                          " pushes that file back (two-phase, conflict-guarded)
 :MvsStatus                  " what changed locally
 :MvsSync                    " push the selected changed files in one session
+```
+
+While any of those run, a split at the bottom shows the stages (`:MvsTasks` reopens it):
+
+```
+ MVS tasks — export HERC01.*   running · 4s
+ 17:34:39  file     2/3 HERC01.PRACTICE.JCL/PSNEW
+ 17:34:39  get      HERC01.PRACTICE.JCL(PSNEW)
 ```
 
 And pushing files you received on the laptop (shell):
