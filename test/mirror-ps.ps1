@@ -155,6 +155,14 @@ Check 'exact name lists'                 ($outList -match 'HERC01.PRACTICE.JCL')
 $names = @(Get-DatasetNames (Invoke-TsoCommand "LISTC LEVEL('HERC01.PRACTICE.JCL')"))
 Check 'LEVEL does not return the level itself' (-not ($names -contains 'HERC01.PRACTICE.JCL'))
 
+Write-Output '== a partial export keeps the rest of the manifest'
+New-FakePds 'HERC01.PARTIAL.JCL' @('A', 'B')
+Invoke-Export 'HERC01.PARTIAL.JCL' '' '' '' $true $false | Out-Null
+Invoke-Export 'HERC01.PARTIAL.JCL' 'HERC01.PARTIAL.JCL/A' '' '' $false $false | Out-Null
+$man = Get-Content -Raw (Join-Path $proj 'mvs/.mvs-mirror.json')
+Check 'the other member survives a --select export' ($man -match 'HERC01.PARTIAL.JCL/B')
+Check 'the selected member is tracked'              ($man -match 'HERC01.PARTIAL.JCL/A')
+
 Write-Output '== export --select (member ids only, as the plugin sends them)'
 Remove-Item -Recurse -Force (Join-Path $proj 'mvs')
 Invoke-Export 'HERC01.*' 'HERC01.PRACTICE.JCL/LIST,HERC01.TEST.COBOL/MAIN' '' '' $false $false
@@ -167,7 +175,7 @@ Invoke-Export 'HERC01.*' '' '' '' $false $false
 
 Write-Output '== status'
 $st = Read-MirrorManifest
-Check 'nothing dirty after export' ($st.Files.Count -eq 5)
+Check 'nothing dirty after export' ($st.Files.Count -eq 7)
 Add-Content -Path (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/FIRST') -Value '// CHANGED'
 Set-Content -Path (Join-Path $proj 'mvs/HERC01.PRACTICE.JCL/NEW') -Value '// NEW'
 Remove-Item (Join-Path $proj 'mvs/HERC01.LOG')

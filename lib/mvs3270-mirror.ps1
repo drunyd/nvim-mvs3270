@@ -475,6 +475,19 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
         return
     }
 
+    # a partial export must not rewrite the manifest with only what it visited
+    if ($include -or $exclude) {
+        # keep every record this run did not touch, matched by id
+        $prev = Read-MirrorManifest
+        $visitedDs = @{}; $touched = @{}
+        foreach ($d in $state.Datasets) { $visitedDs[$d.Name] = $true }
+        foreach ($f in $state.Files) { $touched[$f.Id] = $true }
+        foreach ($sk in $state.Skipped) { $touched[$sk.Id] = $true }
+        foreach ($d in $prev.Datasets) { if (-not $visitedDs.ContainsKey($d.Name)) { [void]$state.Datasets.Add($d) } }
+        foreach ($f in $prev.Files) { if (-not $touched.ContainsKey($f.Id)) { [void]$state.Files.Add($f) } }
+        foreach ($sk in $prev.Skipped) { if (-not $touched.ContainsKey($sk.Id)) { [void]$state.Skipped.Add($sk) } }
+    }
+
     Write-MirrorManifest $state
 
     if ($script:Json) {

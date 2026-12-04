@@ -297,6 +297,18 @@ check "copied member shows as new"          '( cmd_status 2>/dev/null | grep -q 
 check "sync pushed the copied member"       'grep -q "pushed HERC01.CLONE.JCL/COPIED1" "$WORK/out_clone"'
 check "member exists on the host"           '[ -f "$FAKE/HERC01.CLONE.JCL/COPIED1" ]'
 
+echo "== a partial export keeps the rest of the manifest"
+# a dataset of its own, so the check does not depend on what earlier steps left behind
+mkdir -p "$FAKE/HERC01.PARTIAL.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.PARTIAL.JCL.attrs"
+printf '//A JOB\n' > "$FAKE/HERC01.PARTIAL.JCL/A"
+printf '//B JOB\n' > "$FAKE/HERC01.PARTIAL.JCL/B"
+( cmd_export 'HERC01.PARTIAL.JCL' --force ) >/dev/null 2>&1
+check "a full export records both members" 'grep -q "HERC01.PARTIAL.JCL/A" mvs/.mvs-mirror.json && grep -q "HERC01.PARTIAL.JCL/B" mvs/.mvs-mirror.json'
+( cmd_export 'HERC01.PARTIAL.JCL' --select 'HERC01.PARTIAL.JCL/A' ) >/dev/null 2>&1
+check "a --select export keeps the other member" 'grep -q "HERC01.PARTIAL.JCL/B" mvs/.mvs-mirror.json'
+check "and keeps the dataset record"             'grep -q "\"name\": \"HERC01.PARTIAL.JCL\"" mvs/.mvs-mirror.json'
+
 echo "== alloc builds the ALLOCATE TSO command"
 # the script-side flag parsing, end to end (a dry run needs no host and no password)
 ( "$HERE/bin/mvs" alloc HERC01.NEW.PDS --dry-run ) > "$WORK/alloc_dry" 2>&1
@@ -349,6 +361,5 @@ m = json.load(open("mvs/.mvs-mirror.json"))
 print("manifest ok:", len(m["files"]), "files,", len(m["datasets"]), "datasets,", len(m["skipped"]), "skipped")
 PY
 
-echo
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

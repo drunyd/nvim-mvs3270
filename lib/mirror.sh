@@ -700,6 +700,10 @@ cmd_export() {
     fi
   done <<<"$names"
 
+  # with a selection, only the visited datasets are rewritten - keep the rest
+  if [ -n "$include" ] || [ -n "$exclude" ]; then
+    _export_merge_partial
+  fi
   mirror_manifest_write
   _sel_free; _mf_cleanup_tmp
 
@@ -757,6 +761,33 @@ cmd_put() {
   else
     echo "put $id ($(wc -c <"$path") bytes, $PUT_MODE)"
   fi
+}
+
+# A partial export (--select/--exclude) must not rewrite the manifest with only what it
+# visited: everything else keeps its records. Without this, picking one member made the
+# other mirrored files look untracked (and therefore "new" to upload).
+_export_merge_partial() {
+  # Keep every previous record this run did not touch, matched by id: an unselected member
+  # of a visited dataset must survive, and so must the datasets that were not visited at all.
+  local new_ids="$MIRROR_TMP/new-ids.tsv"
+  { awk -F'\t' '{ print $1 }' "$MIRROR_TMP/files.tsv"
+    awk -F'\t' '{ print $1 }' "$MIRROR_TMP/skipped.tsv"; } | sort -u > "$new_ids"
+  local n k r l b v id ds mem kind sha bytes ts
+  mirror_datasets | while IFS=$'\t' read -r n k r l b v; do
+    [ -n "$n" ] || continue
+    cut -f1 "$MIRROR_TMP/datasets.tsv" | grep -qxF -- "$n" && continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$k" "$r" "$l" "$b" "$v"
+  done >> "$MIRROR_TMP/datasets.tsv"
+  mirror_files | while IFS=$'\t' read -r id ds mem kind sha bytes ts; do
+    [ -n "$id" ] || continue
+    grep -qxF -- "$id" "$new_ids" && continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ds" "$mem" "$kind" "$sha" "${bytes:-0}" "$ts"
+  done >> "$MIRROR_TMP/files.tsv"
+  mirror_skipped | while IFS=$'\t' read -r id reason; do
+    [ -n "$id" ] || continue
+    grep -qxF -- "$id" "$new_ids" && continue
+    printf '%s\t%s\n' "$id" "$reason"
+  done >> "$MIRROR_TMP/skipped.tsv"
 }
 
 # ------------------------------------------------------------------ forget
