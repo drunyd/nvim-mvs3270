@@ -15,6 +15,14 @@ model     = 4               # 3270 model: 2=80x24, 3=80x32, 4=80x43, 5=132x27
 user      = HERC01
 mask      = HERC01.*.JCL    # default for :MvsList and :MvsExport
 
+# Logon path. The built-in flow assumes a TSO logon panel; these keys describe anything else
+# (a VTAM/USS screen where you must send LOGON APPLID(...), one panel with several fields, ...).
+# See docs/LOGIN.md and .mvs-login.example.
+# login_script  = .mvs-login   # path relative to this file
+# login_profile = tk5          # tk4 | tk5 | vtam_applid (used when there is no script)
+# applid        = TSOX         # ${APPLID}
+# login_timeout = 10000        # ms a single wait: step may take
+
 # Project mirror (bulk get / put). PDS -> folder, members -> files, SEQ -> file.
 mirror_root         = mvs    # where the mirror lives, under the project folder
 mirror_autosave     = true   # :w on a mirrored file pushes it back to MVS

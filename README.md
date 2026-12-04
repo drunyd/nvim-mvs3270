@@ -41,6 +41,9 @@ added without touching the plugin (`docs/CLI.md` §7).
 **General**
 
 - Per-folder `.mvs3270` config: which machine, which userid, which password, which mask.
+- Describes the **login path** when a system is unusual: a login script (VTAM `LOGON APPLID(...)`,
+  one panel with several fields, …) or a profile, see
+  [When connecting lands on a general logon screen](#when-connecting-lands-on-a-general-logon-screen).
 - `bin/mvs` also works standalone from the shell (same JSON interface the plugin uses).
 
 ## Requirements
@@ -306,19 +309,30 @@ Env equivalents for the CLI: `MVS_LOGON_ROUTE`, `MVS_READY_PATTERN`, `MVS_LOGON_
 
 ## When connecting lands on a general logon screen
 
-Some systems show a VTAM/USS logon panel first and TSO has to be started by hand
-(`LOGON APPLID(TSOX)`); others put USERID and PASSWORD on one panel. A **login script** replaces
-the built-in flow from the moment the terminal connects:
+The built-in flow assumes the terminal lands on a TSO logon panel: userid, password, then walk to
+READY. Plenty of systems do not. Some show a **VTAM/USS general logon screen** where you have to
+start TSO yourself:
+
+```
+LOGON APPLID(TSOX)
+```
+
+Others show USERID and PASSWORD on one panel, so the cursor has to move between fields. A **login
+script** replaces the built-in flow from the moment the terminal connects:
 
 ```ini
 # .mvs3270
-login_script  = .mvs-login     # path relative to the project file
+login_script  = .mvs-login     # path relative to the project file (or absolute)
 applid        = TSOX           # ${APPLID}
-login_timeout = 10000          # ms per wait: step
+login_timeout = 10000          # ms a single wait: step may take
+# login_profile = tk5          # tk4 | tk5 | vtam_applid - used when there is no script
 ```
 
+One action per line. **The text after the first `:` is the argument**, so
+`type:LOGON APPLID(TSOX)` needs no quoting. `#` starts a comment.
+
 ```
-# .mvs-login  (one action per line; text after the first ':' is the argument)
+# .mvs-login — VTAM screen first, TSO started with an APPLID
 wait:VTAM|Logon ===>|USS
 type:LOGON APPLID(${APPLID})
 enter
@@ -328,20 +342,57 @@ enter
 wait:PASSWORD
 type:${PASS}
 enter
-wait:READY|ISPF|TSO Applications
+wait:READY|ISPF|TSO Applications|BROADCAST
 ```
 
-Actions: `wait:<regex>[:<ms>]`, `wait:<ms>`, `sleep:<ms>`, `type:<text>`,
-`field:<row>,<col>:<text>`, `enter`, `pf1`…`pf24`, `pa1`/`attn`, `pa2`, `clear`, `tab`,
-`backtab`. Substitutions: `${USER}`, `${PASS}`, `${APPLID}`, `${HOST}`. For one panel with both
-fields use `type:${USER}` / `tab` / `type:${PASS}`; if Tab goes somewhere unexpected, place the
-cursor with `field:4,16:${USER}`.
+```
+# .mvs-login — USERID and PASSWORD on one panel (your Tab goes to the password field)
+wait:TSO/E LOGON ===>
+type:${USER}
+tab
+type:${PASS}
+enter
+wait:READY|ISPF
+```
 
-A script only has to cover the unusual part — if it does not end at `ready_pattern`, the built-in
-walk continues (PF3 out of ISPF, Enter through broadcasts). `login_profile` picks a built-in
-script instead: `tk4`, `tk5`, `vtam_applid`. A failing step stops with its number and the pattern
-it waited for, and `${PASS}` guarantees the session is still logged off if something later fails.
-Full format and examples: [`docs/LOGIN.md`](docs/LOGIN.md), sample: [`.mvs-login.example`](.mvs-login.example).
+```
+# ...and if Tab goes somewhere unexpected, place the cursor instead
+field:4,16:${USER}
+field:5,16:${PASS}
+enter
+wait:READY|ISPF
+```
+
+| action | meaning |
+|---|---|
+| `wait:<regex>` / `wait:<regex>:<ms>` | wait until the screen matches (default `login_timeout`) |
+| `wait:<ms>` / `sleep:<ms>` | plain pause |
+| `type:<text>` | type into the current field |
+| `field:<row>,<col>:<text>` | put the cursor there, then type |
+| `enter`, `pf1`…`pf24`, `pa1`/`attn`, `pa2`, `clear`, `tab`, `backtab` | keys |
+
+Substitutions: `${USER}` / `${USERID}`, `${PASS}` / `${PASSWORD}`, `${APPLID}`, `${HOST}`.
+
+What the engine guarantees:
+
+- the script runs **right after the terminal connects** — before the built-in flow, which is what
+  makes a VTAM screen work at all; it is skipped in **attach** mode (a session is already logged on);
+- **only the unusual part has to be written**: if the script does not end at `ready_pattern`, the
+  built-in walk continues from wherever it is (PF3 out of ISPF, Enter through broadcasts), so a
+  script that stops after `wait:ISPF` is perfectly fine;
+- a failing step stops the logon with the **step number and the pattern it waited for**
+  (`login script step 3: nothing matched /PASSWORD/ within 10000ms`), and the screen at that moment
+  is in `mvs log` / `:MvsMessages`;
+- `${PASS}` marks the session as logged on, so a failure *after* the password is still logged off —
+  that is what keeps a userid from being stranded;
+- `login_profile` picks a built-in script instead of a file: `tk4`, `tk5` (plain TSO logon) or
+  `vtam_applid` (the VTAM screen plus `LOGON APPLID(${APPLID})`). A profile is a starting point —
+  copy the lines into `.mvs-login` and adapt them;
+- `:MvsConfig` shows which script/profile is in effect.
+
+Env equivalents for the CLI: `MVS_LOGIN_SCRIPT`, `MVS_LOGIN_PROFILE`, `MVS_APPLID`,
+`MVS_LOGIN_TIMEOUT`. Full format, more examples and the profiles:
+[`docs/LOGIN.md`](docs/LOGIN.md); copy-ready sample: [`.mvs-login.example`](.mvs-login.example).
 
 ## TK5 / ISPF
 
