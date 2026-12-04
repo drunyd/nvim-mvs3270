@@ -38,10 +38,11 @@ enter
 wait:READY|ISPF|TSO Applications|BROADCAST
 
 # ---------------------------------------------------------------------------
-# Example: a vendor VTAM screen with a "==>" prompt (the cursor is already in the
-# command field, so only type + Enter are needed)
+# Example: a VTAM general logon screen with an input prompt (the cursor is already in
+# the command field, so only type + Enter are needed). Replace the words with what your
+# screen shows - the match ignores case.
 # ---------------------------------------------------------------------------
-# wait:Velliv|Computing Centre|==>
+# wait:GENERAL LOGON|==>
 # type:LOGON APPLID(${APPLID})
 # enter
 # wait:IKJ56700A|ENTER USERID|USERID ===>
