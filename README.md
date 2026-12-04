@@ -213,6 +213,12 @@ mirror_root         = mvs   # folder that holds the mirror
 mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
+
+# --- logon path (only if your system is unusual) -------------------------
+# login_script    = .mvs-login   # one action per line, see docs/LOGIN.md
+# login_profile   = tk5          # tk4 | tk5 | vtam_applid
+# applid          = TSOX         # ${APPLID} in a script
+# login_timeout   = 10000        # ms per wait: step
 # filetypes = { SOMEQUAL = "jcl" }   # extra qualifier -> filetype
 
 # --- logon (only if your system needs it) -------------------------------
@@ -297,6 +303,45 @@ Env equivalents for the CLI: `MVS_LOGON_ROUTE`, `MVS_READY_PATTERN`, `MVS_LOGON_
 ```
 :MvsConfig          " shows the route in effect ("(automatic)" when unset)
 ```
+
+## When connecting lands on a general logon screen
+
+Some systems show a VTAM/USS logon panel first and TSO has to be started by hand
+(`LOGON APPLID(TSOX)`); others put USERID and PASSWORD on one panel. A **login script** replaces
+the built-in flow from the moment the terminal connects:
+
+```ini
+# .mvs3270
+login_script  = .mvs-login     # path relative to the project file
+applid        = TSOX           # ${APPLID}
+login_timeout = 10000          # ms per wait: step
+```
+
+```
+# .mvs-login  (one action per line; text after the first ':' is the argument)
+wait:VTAM|Logon ===>|USS
+type:LOGON APPLID(${APPLID})
+enter
+wait:IKJ56700A|ENTER USERID
+type:${USER}
+enter
+wait:PASSWORD
+type:${PASS}
+enter
+wait:READY|ISPF|TSO Applications
+```
+
+Actions: `wait:<regex>[:<ms>]`, `wait:<ms>`, `sleep:<ms>`, `type:<text>`,
+`field:<row>,<col>:<text>`, `enter`, `pf1`…`pf24`, `pa1`/`attn`, `pa2`, `clear`, `tab`,
+`backtab`. Substitutions: `${USER}`, `${PASS}`, `${APPLID}`, `${HOST}`. For one panel with both
+fields use `type:${USER}` / `tab` / `type:${PASS}`; if Tab goes somewhere unexpected, place the
+cursor with `field:4,16:${USER}`.
+
+A script only has to cover the unusual part — if it does not end at `ready_pattern`, the built-in
+walk continues (PF3 out of ISPF, Enter through broadcasts). `login_profile` picks a built-in
+script instead: `tk4`, `tk5`, `vtam_applid`. A failing step stops with its number and the pattern
+it waited for, and `${PASS}` guarantees the session is still logged off if something later fails.
+Full format and examples: [`docs/LOGIN.md`](docs/LOGIN.md), sample: [`.mvs-login.example`](.mvs-login.example).
 
 ## TK5 / ISPF
 

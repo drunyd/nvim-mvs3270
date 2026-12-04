@@ -29,6 +29,10 @@ $cfgCheck  = 'auto';          if ($env:MVS_HTTP_CHECK) { $cfgCheck = $env:MVS_HT
 $cfgRoute  = '';              if ($env:MVS_LOGON_ROUTE) { $cfgRoute = $env:MVS_LOGON_ROUTE }
 $cfgReady  = 'READY';         if ($env:MVS_READY_PATTERN) { $cfgReady = $env:MVS_READY_PATTERN }
 $cfgEnterL = 3;               if ($env:MVS_LOGON_ENTER_LIMIT) { $cfgEnterL = [int]$env:MVS_LOGON_ENTER_LIMIT }
+$cfgLoginScript = '';         if ($env:MVS_LOGIN_SCRIPT) { $cfgLoginScript = $env:MVS_LOGIN_SCRIPT }
+$cfgLoginProfile = '';        if ($env:MVS_LOGIN_PROFILE) { $cfgLoginProfile = $env:MVS_LOGIN_PROFILE }
+$cfgApplid = 'TSO';           if ($env:MVS_APPLID) { $cfgApplid = $env:MVS_APPLID }
+$cfgLoginTimeout = 10000;     if ($env:MVS_LOGIN_TIMEOUT) { $cfgLoginTimeout = [int]$env:MVS_LOGIN_TIMEOUT }
 $cfgCache = $null
 if ($env:MVS_CACHE) { $cfgCache = $env:MVS_CACHE }
 elseif ($env:LOCALAPPDATA) { $cfgCache = Join-Path $env:LOCALAPPDATA 'mvs3270' }
@@ -50,6 +54,10 @@ $script:S = @{
     ReadyPattern = $cfgReady
     EnterLimit = $cfgEnterL
     CredsSent  = $false
+    LoginScript = $cfgLoginScript
+    LoginProfile = $cfgLoginProfile
+    Applid     = $cfgApplid
+    LoginTimeout = $cfgLoginTimeout
     HttpState  = ''
     Verbose    = ($env:MVS_VERBOSE -eq '1')
     Quiet      = ($env:MVS_QUIET -eq '1')
@@ -380,6 +388,22 @@ function Start-Logon {
     # (log on) or somebody else's (attach: just find READY).
     Start-Session
     if (-not $script:S.Attached) {
+        if (Test-LoginHaveScript) {
+            Write-Info 'login: running the login script/profile'
+            if (-not (Invoke-LoginScript)) {
+                if ($script:S.CredsSent) { $script:S.LoggedOn = $true }
+                throw (New-MvsError $script:S.LastError 4)
+            }
+            if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
+                try { Invoke-ReachReady } catch {
+                    if ($script:S.CredsSent) { $script:S.LoggedOn = $true }
+                    throw
+                }
+            }
+            $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
+            $script:S.LoggedOn = $true
+            return
+        }
         [void](Invoke-Action 'Clear')
         [void](Wait-Pattern 'IKJ56700A|Logon|ENTER USERID' 5000)
         $rc = Test-LogonFatal
@@ -640,6 +664,140 @@ function Get-MemberNames([string]$output) {
         if ($line -match '^\s*([A-Z$#@][A-Z0-9$#@]{0,7})\s*$') { [void]$names.Add($Matches[1]) }
     }
     return $names.ToArray()
+}
+
+# ------------------------------------------------------------------ login script
+# Replaces the built-in logon flow. One action per line; the text after the first ':'
+# is the argument, so "type:LOGON APPLID(TSOX)" needs no quoting. '#' starts a comment.
+# Tokens: wait:<regex>[:<ms>] | wait:<ms> | sleep:<ms> | type:<text> | field:<r>,<c>:<text>
+#         | enter | pf<n> | pa1/attn | pa2 | clear | tab | backtab
+# Substitutions: ${USER} ${USERID} ${PASS} ${PASSWORD} ${APPLID} ${HOST}
+function Invoke-LoginSubst([string]$text) {
+    if (-not $text) { return '' }
+    $t = $text
+    $t = $t.Replace('${USER}', $script:S.User).Replace('${USERID}', $script:S.User)
+    $t = $t.Replace('${PASS}', $script:S.Pass).Replace('${PASSWORD}', $script:S.Pass)
+    $t = $t.Replace('${APPLID}', $script:S.Applid).Replace('${HOST}', $script:S.Host)
+    return $t
+}
+
+function Get-LoginProfileLines([string]$profile) {
+    switch ($profile) {
+        'tk4' { }
+        'tsoe' { }
+        'tk5' { }
+        default {
+            if ($profile -ne 'tk4' -and $profile -ne 'tsoe' -and $profile -ne 'tk5' -and $profile -ne 'vtam_applid') {
+                Write-Info ("login: unknown profile '{0}'" -f $profile); return @()
+            }
+        }
+    }
+    $base = @(
+        'wait:IKJ56700A|ENTER USERID|Logon ===>'
+        'type:${USER}'
+        'enter'
+        'wait:PASSWORD'
+        'type:${PASS}'
+        'enter'
+        'wait:READY|ISPF|TSO Applications|BROADCAST'
+    )
+    if ($profile -eq 'vtam_applid') {
+        return @(
+            'wait:VTAM|Logon ===>|USS|TSO'
+            'type:LOGON APPLID(${APPLID})'
+            'enter'
+            'wait:IKJ56700A|ENTER USERID|PASSWORD|Logon'
+        ) + $base
+    }
+    return $base
+}
+
+function Get-LoginScriptLines {
+    if ($script:S.LoginScript -and (Test-Path $script:S.LoginScript)) {
+        $out = @()
+        foreach ($line in (Get-Content $script:S.LoginScript -Encoding UTF8)) {
+            $l = ($line -replace '#.*$', '').Trim()
+            if ($l) { $out += $l }
+        }
+        return $out
+    }
+    if ($script:S.LoginProfile -and $script:S.LoginProfile -ne 'none') {
+        return (Get-LoginProfileLines $script:S.LoginProfile)
+    }
+    return @()
+}
+
+function Test-LoginHaveScript { return (@(Get-LoginScriptLines).Count -gt 0) }
+
+function Invoke-LoginAction([string]$line, [int]$n) {
+    $verb = $line
+    $arg = ''
+    $idx = $line.IndexOf(':')
+    if ($idx -ge 0) { $verb = $line.Substring(0, $idx); $arg = $line.Substring($idx + 1) }
+
+    switch ($verb.ToLowerInvariant()) {
+        'wait' {
+            if ($arg -match '^\d+$') { Start-Sleep -Milliseconds ([int]$arg); return $true }
+            $pat = $arg; $ms = $script:S.LoginTimeout
+            if ($arg -match '^(.+):(\d+)$') { $pat = $Matches[1]; $ms = [int]$Matches[2] }
+            $pat = Invoke-LoginSubst $pat
+            if (Wait-Pattern $pat $ms) { return $true }
+            $script:S.LastError = ("login script step {0}: nothing matched /{1}/ within {2}ms" -f $n, $pat, $ms)
+            return $false
+        }
+        'sleep' {
+            $ms = 500
+            if ($arg -match '^\d+$') { $ms = [int]$arg }
+            Start-Sleep -Milliseconds $ms
+            return $true
+        }
+        'type' {
+            $text = Invoke-LoginSubst $arg
+            if ($arg -match '\$\{PASS(WORD)?\}') { $script:S.CredsSent = $true }
+            [void](Invoke-Action ('String("{0}")' -f $text))
+            return $true
+        }
+        'field' {
+            if ($arg -match '^(\d+),(\d+):(.*)$') {
+                $row = $Matches[1]; $col = $Matches[2]; $text = Invoke-LoginSubst $Matches[3]
+                [void](Invoke-Action ("MoveCursor({0},{1})" -f $row, $col))
+                [void](Invoke-Action ('String("{0}")' -f $text))
+                return $true
+            }
+            $script:S.LastError = ("login script step {0}: expected field:<row>,<col>:<text>" -f $n)
+            return $false
+        }
+        'enter'   { [void](Invoke-Action 'Enter'); return $true }
+        'ent'     { [void](Invoke-Action 'Enter'); return $true }
+        'e'       { [void](Invoke-Action 'Enter'); return $true }
+        'clear'   { [void](Invoke-Action 'Clear'); return $true }
+        'clr'     { [void](Invoke-Action 'Clear'); return $true }
+        'attn'    { [void](Invoke-Action 'Attn'); return $true }
+        'pa1'     { [void](Invoke-Action 'Attn'); return $true }
+        'pa2'     { [void](Invoke-Action 'PA(2)'); return $true }
+        'tab'     { [void](Invoke-Action 'Tab'); return $true }
+        'backtab' { [void](Invoke-Action 'BackTab'); return $true }
+        'btab'    { [void](Invoke-Action 'BackTab'); return $true }
+        default {
+            if ($verb -match '^pf(\d{1,2})$') {
+                $pn = [int]$Matches[1]
+                if ($pn -ge 1 -and $pn -le 24) { [void](Invoke-Action ("PF({0})" -f $pn)); return $true }
+            }
+            $script:S.LastError = ("login script step {0}: unknown action '{1}'" -f $n, $line)
+            return $false
+        }
+    }
+}
+
+function Invoke-LoginScript {
+    $n = 0
+    foreach ($line in (Get-LoginScriptLines)) {
+        $n++
+        if (-not (Invoke-LoginAction $line $n)) { Write-Diag $script:S.LastError; return $false }
+        Write-Verbose2 ("login step {0}: {1}" -f $n, $line)
+        if ($line -match '\$\{PASS(WORD)?\}') { $script:S.CredsSent = $true }
+    }
+    return $true
 }
 
 # ------------------------------------------------------------------ TSO

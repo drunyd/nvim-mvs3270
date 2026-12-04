@@ -18,6 +18,7 @@ Snapshot of the components and their state. Keep this current when a piece chang
 | `m0/` | protocol research, measured timings, captured panels | Linux |
 | `docs/CLI.md` | interface spec for any implementation | written |
 | `docs/WINDOWS.md` | Windows setup, first-run checklist, PowerShell parity table | written |
+| `docs/LOGIN.md` | login scripts and profiles (VTAM screen, multi-field panels) | implemented |
 | `docs/TK5.md` | TK5/ISPF logon + logoff, stranded userid recovery, ports | live-verified |
 | `docs/TODO.md` | open items: install-file import, big-library export, dotted specs | note |
 | `docs/IMPORT.md` | agreed design for importing local files (hold/map/alloc/stage/upload) | **design only** |

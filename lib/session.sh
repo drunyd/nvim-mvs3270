@@ -40,6 +40,13 @@ MVS_HTTP_CHECK=${MVS_HTTP_CHECK:-auto}      # auto | on | off
 # system, e.g.  MVS_LOGON_ROUTE="enter,enter,pf3"
 # Tokens: enter | pf1..pf24 | pa1 | pa2 | clear | attn | wait[:ms] | type:TEXT
 MVS_LOGON_ROUTE=${MVS_LOGON_ROUTE:-}
+# A login script replaces the built-in logon flow: one action per line, run right after the
+# terminal connects (docs/LOGIN.md). MVS_LOGIN_PROFILE picks a built-in one when there is no
+# script: tk4 | tk5 | vtam_applid.
+MVS_LOGIN_SCRIPT=${MVS_LOGIN_SCRIPT:-}
+MVS_LOGIN_PROFILE=${MVS_LOGIN_PROFILE:-}
+MVS_APPLID=${MVS_APPLID:-TSO}
+MVS_LOGIN_TIMEOUT=${MVS_LOGIN_TIMEOUT:-10000}   # ms a wait: step may take
 # What counts as a command prompt (extended regex, case-insensitive).
 MVS_READY_PATTERN=${MVS_READY_PATTERN:-READY}
 # How many Enter presses without a screen change before giving up.
@@ -394,6 +401,159 @@ _reach_ready() {
   return 4
 }
 
+_mvs_creds_sent=0
+
+# ---------------------------------------------------------------- login script
+# One action per line; the rest of the line after the first ':' is the argument, so
+# "type:LOGON APPLID(TSOX)" needs no quoting. '#' starts a comment.
+_login_subst() { # ${USER} ${PASS} ${APPLID} ${HOST} (case-insensitive)
+  local t="$1"
+  t=${t//\$\{USER\}/$MVS_USER}
+  t=${t//\$\{USERID\}/$MVS_USER}
+  t=${t//\$\{PASS\}/$MVS_PASS}
+  t=${t//\$\{PASSWORD\}/$MVS_PASS}
+  t=${t//\$\{APPLID\}/$MVS_APPLID}
+  t=${t//\$\{HOST\}/$MVS_HOST}
+  printf '%s' "$t"
+}
+
+_login_profile_lines() { # <profile> -> script lines on stdout
+  case "$1" in
+    tk4|tsoe)
+      cat <<'PROFILE'
+wait:IKJ56700A|ENTER USERID|Logon ===>
+type:${USER}
+enter
+wait:PASSWORD
+type:${PASS}
+enter
+wait:READY|ISPF|TSO Applications|BROADCAST
+PROFILE
+      ;;
+    tk5)
+      cat <<'PROFILE'
+wait:IKJ56700A|ENTER USERID|Logon ===>
+type:${USER}
+enter
+wait:PASSWORD
+type:${PASS}
+enter
+wait:READY|ISPF|TSO Applications|BROADCAST
+PROFILE
+      ;;
+    vtam_applid)
+      cat <<'PROFILE'
+wait:VTAM|Logon ===>|USS|TSO
+type:LOGON APPLID(${APPLID})
+enter
+wait:IKJ56700A|ENTER USERID|PASSWORD|Logon
+type:${USER}
+enter
+wait:PASSWORD
+type:${PASS}
+enter
+wait:READY|ISPF|TSO Applications|BROADCAST
+PROFILE
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+_login_script_source() { # prints the script to use, nothing when there is none
+  if [ -n "$MVS_LOGIN_SCRIPT" ] && [ -r "$MVS_LOGIN_SCRIPT" ]; then
+    sed -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]*$//' "$MVS_LOGIN_SCRIPT" | grep -v '^$'
+    return 0
+  fi
+  if [ -n "$MVS_LOGIN_PROFILE" ] && [ "$MVS_LOGIN_PROFILE" != none ]; then
+    _login_profile_lines "$MVS_LOGIN_PROFILE" || _log "login: unknown profile '$MVS_LOGIN_PROFILE'"
+    return 0
+  fi
+  return 1
+}
+
+_login_have_script() { _login_script_source >/dev/null 2>&1 && [ -n "$(_login_script_source 2>/dev/null)" ]; }
+
+# Execute one script line. Returns 0 ok, 1 failed (step text in MVS_LAST_ERROR).
+_login_action() { # <line> <step-number>
+  local line="$1" n="$2" verb arg rc
+  verb="${line%%:*}"
+  case "$line" in
+    *:*) arg="${line#*:}" ;;
+    *)   arg="" ;;
+  esac
+  case "${verb,,}" in
+    wait)
+      # wait:<regex> or wait:<ms> or wait:<regex>:<ms>
+      local pat="$arg" ms="$MVS_LOGIN_TIMEOUT"
+      if printf '%s' "$arg" | grep -qE '^[0-9]+$'; then
+        sleep "$(awk -v m="$arg" 'BEGIN{printf "%.1f", m/1000}')"
+        return 0
+      fi
+      if printf '%s' "$arg" | grep -qE '^.+:[0-9]+$'; then
+        ms="${arg##*:}"
+        pat="${arg%:*}"
+      fi
+      pat=$(_login_subst "$pat")
+      if _wait_pat "$pat" "$ms"; then
+        return 0
+      fi
+      MVS_LAST_ERROR="login script step $n: nothing matched /$pat/ within ${ms}ms"
+      return 1
+      ;;
+    sleep)
+      sleep "$(awk -v m="${arg:-500}" 'BEGIN{printf "%.1f", m/1000}')"
+      return 0
+      ;;
+    type)
+      arg=$(_login_subst "$arg")
+      case "$arg" in *'$MVS_PASS'*) _mvs_creds_sent=1 ;; esac
+      # the substitution above makes ${PASS} literal text; detect it before substituting
+      act "String(\"$arg\")"
+      return 0
+      ;;
+    field)
+      # field:<row>,<col>:<text>
+      local pos="${arg%%:*}" text="${arg#*:}"
+      local row="${pos%%,*}" col="${pos##*,}"
+      text=$(_login_subst "$text")
+      act "MoveCursor($row,$col)"
+      act "String(\"$text\")"
+      return 0
+      ;;
+    enter|ent|e)  act Enter ;;
+    clear|clr)    act Clear ;;
+    attn|pa1)     act Attn ;;
+    pa2)          act 'PA(2)' ;;
+    tab)          act Tab ;;
+    backtab|btab) act BackTab ;;
+    pf[0-9]|pf[0-9][0-9])
+      local pn="${verb#pf}"
+      [ "$pn" -ge 1 ] && [ "$pn" -le 24 ] || { MVS_LAST_ERROR="login script step $n: bad key '$line'"; return 1; }
+      act "PF($pn)" ;;
+    *)
+      MVS_LAST_ERROR="login script step $n: unknown action '$line'"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+_login_script_run() {
+  local n=0 line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    n=$((n + 1))
+    if ! _login_action "$line" "$n"; then
+      mvs_diag "$MVS_LAST_ERROR"
+      return 1
+    fi
+    _vlog "login step $n: $line"
+    # ${PASS} means credentials were sent: a later failure must still log off
+    case "$line" in *'${PASS}'*|*'${PASSWORD}'*) _mvs_creds_sent=1 ;; esac
+  done < <(_login_script_source)
+  return 0
+}
+
 mvs_login() {
   [ "$_mvs_started" = 1 ] && return 0
   session_start || return 4
@@ -415,6 +575,28 @@ mvs_login() {
   _mvs_creds_sent=0
   MVS_LAST_ERROR=""
   local rc
+
+  # A login script (or a profile) replaces the built-in flow entirely: the path from
+  # "terminal connected" to TSO is site-specific, and some systems ask for a VTAM command
+  # before they even show a TSO logon panel.
+  if _login_have_script; then
+    _log "login: running the login script/profile"
+    if ! _login_script_run; then
+      [ "$_mvs_creds_sent" = 1 ] && _mvs_logged_on=1
+      _login_bail 4; return $?
+    fi
+    if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
+      local rcs
+      _reach_ready; rcs=$?
+      if [ "$rcs" != 0 ]; then
+        [ "$_mvs_creds_sent" = 1 ] && _mvs_logged_on=1
+        _login_bail "$rcs"; return $?
+      fi
+    fi
+    _mvs_login_ts=$(date +%H.%M.%S)
+    _mvs_logged_on=1
+    return 0
+  fi
 
   act Clear
   _wait_pat "IKJ56700A|Logon|ENTER USERID" 5000 || true

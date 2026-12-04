@@ -410,6 +410,10 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       attach_port) MVS_ATTACH="$val" ;;
       mask) MVS_MASK="$val" ;;
       logon_route) MVS_LOGON_ROUTE="$val" ;;
+      login_script) MVS_LOGIN_SCRIPT="$val" ;;
+      login_profile) MVS_LOGIN_PROFILE="$val" ;;
+      applid) MVS_APPLID="$val" ;;
+      login_timeout) MVS_LOGIN_TIMEOUT="$val" ;;
       ready_pattern) MVS_READY_PATTERN="$val" ;;
       logon_enter_limit) MVS_LOGON_ENTER_LIMIT="$val" ;;
       mirror_root) MVS_MIRROR="$val" ;;
@@ -418,6 +422,11 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       backend) : ;;   # only the emulator backend exists today
     esac
   done < "$CONFIG_FILE"
+  case "${MVS_LOGIN_SCRIPT:-}" in
+    "") ;;
+    /*) ;;
+    *)  MVS_LOGIN_SCRIPT="$(cd "$(dirname "$CONFIG_FILE")" && pwd)/$MVS_LOGIN_SCRIPT" ;;
+  esac
 fi
 
 case "$CMD" in

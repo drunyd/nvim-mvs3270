@@ -14,6 +14,10 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/mirror_plugin.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== login script engine (simulated screen)"
+bash "$HERE/test/login_script.sh" || fail=1
+
+echo
 echo "== import engine (fake host)"
 bash "$HERE/test/import.sh" || fail=1
 
@@ -31,6 +35,16 @@ echo
 echo "== :MvsUpload panel (fake CLI)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/upload_panel.lua')" -c 'qa!' || fail=1
+
+echo
+echo "== PowerShell login script (simulated screen)"
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -File "$HERE/test/login_script_ps.ps1" || fail=1
+elif [ -x /tmp/pwsh/pwsh ]; then
+  /tmp/pwsh/pwsh -NoProfile -File "$HERE/test/login_script_ps.ps1" || fail=1
+else
+  echo "  (skipped: pwsh not found)"
+fi
 
 echo
 echo "== PowerShell import (fake host)"

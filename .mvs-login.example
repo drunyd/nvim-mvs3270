@@ -1,0 +1,54 @@
+# Login script — one action per line, run right after the terminal connects.
+#
+# Copy to `.mvs-login` in the project folder and point `.mvs3270` at it:
+#     login_script = .mvs-login     # path relative to the project file
+#
+# Without a script the built-in flow is used (userid, password, then walk to READY).
+# A script only has to cover the unusual part; if it does not end at the prompt, the
+# built-in walk finishes the job.
+#
+# Actions (the text after the first ':' is the argument, so no quoting is needed):
+#   wait:<regex>[:<ms>]   wait until the screen matches (default login_timeout = 10000)
+#   wait:<ms>             plain pause, e.g. wait:500
+#   sleep:<ms>            plain pause
+#   type:<text>           type into the current field
+#   field:<row>,<col>:<text>   place the cursor, then type
+#   enter  pf1..pf24  pa1|attn  pa2  clear  tab  backtab
+# Substitutions: ${USER} ${USERID} ${PASS} ${PASSWORD} ${APPLID} ${HOST}
+# '#' starts a comment; blank lines are ignored.
+
+# ---------------------------------------------------------------------------
+# Example: the terminal lands on a VTAM general logon screen and TSO has to be
+# started with an APPLID (applid = TSOX in .mvs3270).
+# ---------------------------------------------------------------------------
+wait:VTAM|Logon ===>|USS
+type:LOGON APPLID(${APPLID})
+enter
+
+# now the TSO logon panel appears
+wait:IKJ56700A|ENTER USERID
+type:${USER}
+enter
+wait:PASSWORD
+type:${PASS}
+enter
+
+# ISPF / welcome panels are handled by the built-in walk if this does not match
+wait:READY|ISPF|TSO Applications|BROADCAST
+
+# ---------------------------------------------------------------------------
+# Example: one panel with USERID and PASSWORD fields side by side
+# ---------------------------------------------------------------------------
+# wait:TSO/E LOGON ===>
+# type:${USER}
+# tab
+# type:${PASS}
+# enter
+# wait:READY|ISPF
+
+# ---------------------------------------------------------------------------
+# Example: fixed positions, when Tab moves somewhere unexpected
+# ---------------------------------------------------------------------------
+# field:4,16:${USER}
+# field:5,16:${PASS}
+# enter

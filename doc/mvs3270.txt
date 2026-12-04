@@ -108,11 +108,24 @@ Tokens: enter, pf1..pf24, pa1, pa2, clear, attn, tab, wait[:ms], type:TEXT.
     ready_pattern     = READY      what counts as the prompt (regex)
     logon_enter_limit = 3          Enters with no screen change before giving up
 
+Logon script: when connecting lands on a VTAM/general logon screen (or on one
+panel with several fields), a script replaces the built-in logon flow:
+    login_script  = .mvs-login
+    login_profile = tk4 | tk5 | vtam_applid
+    applid        = TSOX
+One action per line: wait:<regex>[:<ms>], type:<text>, field:<r>,<c>:<text>,
+enter, pf1..pf24, pa1, pa2, clear, tab, backtab. Substitutions ${USER}, ${PASS},
+${APPLID}, ${HOST}. See docs/LOGIN.md.
+
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
     mirror_autosave     = true     :w pushes the file back
     mirror_check_remote = false    also compare hashes with the host
     filetype_detect     = true     set the filetype of mirrored files
+    login_script        = ...      a login script (docs/LOGIN.md)
+    login_profile       = ...      tk4 | tk5 | vtam_applid
+    applid              = TSOX     ${APPLID} in a script
+    login_timeout       = 10000    ms per wait: step
     logon_route         = ...      steps from password to a TSO prompt
     ready_pattern       = READY    what counts as the prompt
     logon_enter_limit   = 3        Enters with no change before giving up

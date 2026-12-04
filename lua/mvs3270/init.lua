@@ -79,6 +79,10 @@ function M.show_config()
       (M.config.mode == "attach") and "n/a (borrowing a session)"
       or (M.config.pass and "set" or "will prompt")),
     ("model      : %s"):format(M.config.model),
+    ("login      : %s"):format(
+      (M.config.login_script and M.login_script_path())
+      or (M.config.login_profile and ("profile " .. M.config.login_profile))
+      or "(built-in flow)"),
     ("logon route: %s"):format(
       (type(M.config.logon_route) == "table") and table.concat(M.config.logon_route, ",")
       or (M.config.logon_route or "(automatic)")),
@@ -100,6 +104,7 @@ local PROJECT_KEYS = {
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
   "cli_kind", "cli_path", "emulator", "http_check",
   "logon_route", "ready_pattern", "logon_enter_limit",
+  "login_script", "login_profile", "applid", "login_timeout",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
   "filetype_detect", "filetypes",
 }
@@ -155,6 +160,10 @@ sync_cli = function()
       MVS_LOG_LINES = M.config.log_lines and tostring(M.config.log_lines) or nil,
       MVS_EMULATOR = M.config.emulator or nil,
       MVS_MIRROR = M.config.mirror_root or "mvs",
+      MVS_LOGIN_SCRIPT = M.login_script_path(),
+      MVS_LOGIN_PROFILE = M.config.login_profile,
+      MVS_APPLID = M.config.applid,
+      MVS_LOGIN_TIMEOUT = M.config.login_timeout and tostring(M.config.login_timeout) or nil,
       MVS_LOGON_ROUTE = (type(M.config.logon_route) == "table")
         and table.concat(M.config.logon_route, ",") or M.config.logon_route,
       MVS_READY_PATTERN = M.config.ready_pattern,
@@ -425,6 +434,16 @@ function M.mirror_dir()
   -- buffer-relative answer would move the mirror root with every edit.
   local base = M.project.path and vim.fn.fnamemodify(M.project.path, ":p:h") or vim.fn.getcwd()
   return vim.fs.normalize(vim.fs.joinpath(base, M.config.mirror_root or "mvs"))
+end
+
+--- The login script as an absolute path: a relative value is relative to the project file
+--- (or the working directory when there is none), like the CLI resolves it.
+function M.login_script_path()
+  local p = M.config.login_script
+  if not p or p == "" then return nil end
+  if vim.startswith(p, "/") or p:match("^%a:[/\\]") then return p end
+  local base = M.project.path and vim.fn.fnamemodify(M.project.path, ":p:h") or vim.fn.getcwd()
+  return vim.fs.normalize(vim.fs.joinpath(base, p))
 end
 
 --- Is this path inside a mirror? The manifest is the marker: walk up from the file

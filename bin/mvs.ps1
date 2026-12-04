@@ -367,15 +367,23 @@ function Read-ConfigFile([string]$path) {
             'model'       { $script:S.Model = [int]$val }
             'emulator'    { $script:S.Emulator = $val }
             'mode'        { if ($val -eq 'attach') { $script:S.Attach = [int]$script:S.Attach } }
+            '__after'     { }
             'attach_port' { $script:S.Attach = [int]$val }
             'mask'        { $script:ConfigMask = $val }
             'mirror_root' { $env:MVS_MIRROR = $val }
             'mirror_autosave'      { }
             'mirror_check_remote'  { }
             'logon_route' { $script:S.LogonRoute = $val }
+            'login_script'  { $script:S.LoginScript = $val }
+            'login_profile' { $script:S.LoginProfile = $val }
+            'applid'        { $script:S.Applid = $val }
+            'login_timeout' { $script:S.LoginTimeout = [int]$val }
             'ready_pattern' { $script:S.ReadyPattern = $val }
             'logon_enter_limit' { $script:S.EnterLimit = [int]$val }
         }
+    }
+    if ($script:S.LoginScript -and -not [IO.Path]::IsPathRooted($script:S.LoginScript)) {
+        $script:S.LoginScript = [IO.Path]::Combine((Split-Path $path -Parent), $script:S.LoginScript)
     }
 }
 
