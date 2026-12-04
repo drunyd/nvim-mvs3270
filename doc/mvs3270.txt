@@ -117,6 +117,12 @@ One action per line: wait:<regex>[:<ms>], type:<text>, field:<r>,<c>:<text>,
 enter, pf1..pf24, pa1, pa2, clear, tab, backtab. Substitutions ${USER}, ${PASS},
 ${APPLID}, ${HOST}. See docs/LOGIN.md.
 
+TLS: a host that serves TN3270E over TLS (port 992) usually has a certificate name
+that is not the address:
+    port      = 992
+    tls_name  = host.example.com     -> the emulator gets "-port 992 ip=host.example.com"
+    host      = ip=host.example.com   is accepted too (split automatically)
+
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
     mirror_autosave     = true     :w pushes the file back

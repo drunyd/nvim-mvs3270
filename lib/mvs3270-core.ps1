@@ -17,6 +17,12 @@ $ErrorActionPreference = 'Stop'
 # Values are computed first: `Key = if (...) {...}` is not portable across PowerShell
 # versions inside a hashtable literal.
 $cfgHost   = '192.168.1.142'; if ($env:MVS_HOST)   { $cfgHost = $env:MVS_HOST }
+# TLS: "host = <ip>=<name>" or a separate tls_name; port 992 means TLS to x3270
+$cfgTlsName = '';             if ($env:MVS_TLS_NAME) { $cfgTlsName = $env:MVS_TLS_NAME }
+if ($cfgHost -match '^([^=]+)=(.+)$') {
+    $cfgHost = $Matches[1]
+    if (-not $cfgTlsName) { $cfgTlsName = $Matches[2] }
+}
 $cfgPort   = 3270;            if ($env:MVS_PORT)   { $cfgPort = [int]$env:MVS_PORT }
 $cfgHttp   = 8038;            if ($env:MVS_HTTP)   { $cfgHttp = [int]$env:MVS_HTTP }
 $cfgUser   = 'HERC01';        if ($env:MVS_USER)   { $cfgUser = $env:MVS_USER }
@@ -41,6 +47,7 @@ else { $cfgCache = Join-Path ([IO.Path]::GetTempPath()) 'mvs3270' }
 
 $script:S = @{
     Host       = $cfgHost
+    TlsName    = $cfgTlsName
     Port       = $cfgPort
     Http       = $cfgHttp
     User       = $cfgUser
@@ -200,25 +207,48 @@ function Start-EmulatorProcess {
     if ($env:MVS_SP) { $port = [int]$env:MVS_SP }
     else { $port = Get-Random -Minimum 4100 -Maximum 4800 }
     $script:S.ScriptPort = $port
-    $argList = @('-scriptport', "$port", '-model', "$($script:S.Model)", $script:S.Host, "$($script:S.Port)")
+    # -port takes the port, and the host is ONE positional so that the x3270 "host=name"
+    # form (the TLS name to verify) is not split in two. Port 992 means TLS.
+    $hostArg = $script:S.Host
+    if ($script:S.TlsName) { $hostArg = ('{0}={1}' -f $script:S.Host, $script:S.TlsName) }
+    $argList = @('-scriptport', "$port", '-model', "$($script:S.Model)", '-port', "$($script:S.Port)", $hostArg)
+
+    # The emulator runs windowless: keep what it says, or a failure is just "the port did
+    # not open" with no reason. Two files, because Start-Process wants separate streams.
+    $outLog = Join-Path $script:S.CacheDir ("emulator-{0}.out" -f $port)
+    $errLog = Join-Path $script:S.CacheDir ("emulator-{0}.err" -f $port)
+    Remove-Item -Force $outLog, $errLog -ErrorAction SilentlyContinue
+
     # -WindowStyle does not exist outside Windows, so splat it conditionally
-    $spArgs = @{ FilePath = $exe; ArgumentList = $argList; PassThru = $true }
+    $spArgs = @{ FilePath = $exe; ArgumentList = $argList; PassThru = $true
+                 RedirectStandardOutput = $outLog; RedirectStandardError = $errLog }
     if ($env:OS -eq 'Windows_NT') { $spArgs['WindowStyle'] = 'Hidden' }
     $script:S.Proc = Start-Process @spArgs
+    Add-Log ("emulator: {0} {1} (log {2})" -f $exe, ($argList -join ' '), $errLog)
+
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         if (Test-ScriptPort $port) { return }
+        # the emulator exited: waiting the full 20 s would just hide the reason
+        if ($script:S.Proc.HasExited) { break }
         Start-Sleep -Milliseconds 150
     }
-    throw ("emulator did not open its script port {0}" -f $port)
-}
 
-function Connect-ExistingSession {
-    $script:S.ScriptPort = $script:S.Attach
-    $script:S.Attached = $true
-    if (-not (Test-ScriptPort $script:S.Attach)) {
-        throw ("cannot talk to the emulator's script port {0} (is it running with -scriptport?)" -f $script:S.Attach)
+    # what did it say?
+    $reason = @()
+    foreach ($f in @($errLog, $outLog)) {
+        if (Test-Path $f) {
+            foreach ($line in (Get-Content $f -ErrorAction SilentlyContinue | Where-Object { $_ -match '\S' } | Select-Object -Last 4)) {
+                $reason += $line.Trim()
+            }
+        }
     }
+    $detail = ''
+    if ($reason.Count -gt 0) { $detail = (': ' + ($reason -join ' | ')) }
+    elseif ($script:S.Proc.HasExited) { $detail = (': s3270 exited with code {0}' -f $script:S.Proc.ExitCode) }
+    foreach ($line in $reason) { Add-Log ("emulator: {0}" -f $line) }
+    throw ("emulator did not open its script port {0} (tried {1}:{2} model {3}){4} - its output is in {5}" -f `
+        $port, $hostArg, $script:S.Port, $script:S.Model, $detail, $errLog)
 }
 
 function Start-Session {

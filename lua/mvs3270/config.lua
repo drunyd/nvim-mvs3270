@@ -5,7 +5,9 @@ local M = {}
 
 M.defaults = {
   -- connection
-  host = "192.168.1.142",
+  host = "192.168.1.142",   -- "ip=name" is accepted; tls_name is the explicit form
+  tls_name = nil,           -- TLS certificate name when it differs from host (port 992)
+
   port = 3270,
   http = 8038,
   http_check = "auto",    -- auto | on | off - the HTTP console is optional
@@ -49,7 +51,7 @@ M.defaults = {
 
 -- nested groups accepted by setup(); keys map onto the flat names above
 M.groups = {
-  connection = { host = "host", port = "port", http = "http", user = "user",
+  connection = { host = "host", port = "port", http = "http", user = "user", tls_name = "tls_name",
                  pass = "pass", pass_env = "pass_env", pass_cmd = "pass_cmd",
                  model = "model" },
   session = { mode = "mode", attach_port = "attach_port" },

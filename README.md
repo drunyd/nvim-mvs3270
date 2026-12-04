@@ -53,7 +53,7 @@ added without touching the plugin (`docs/CLI.md` §7).
 | Neovim | 0.10+ (`vim.system`, `vim.ui.select`) |
 | 3270 emulator | `s3270` from [suite3270](https://x3270.bgp.nu/) — Linux `s3270`/`x3270` package, Windows `s3270.exe`/`wc3270.exe` |
 | Helper CLI | bundled: `bin/mvs` (bash + `curl`) on Linux/macOS, `bin/mvs.ps1` (PowerShell 5.1+) on Windows, same interface and features |
-| Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j) |
+| Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j), and TN3270E over TLS (port 992) |
 
 The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
 [`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (v0.8.0), including the
@@ -217,6 +217,13 @@ mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
 
+# --- TLS / TN3270E ------------------------------------------------------
+# Most systems: plain TN3270 on 3270 (TK4-/TK5) or 23. Some serve TN3270E over TLS on 992,
+# and the certificate name is not the address you connect to:
+#   port      = 992
+#   tls_name  = host.example.com        # becomes "ip=host.example.com" for the emulator
+# "host = 10.1.2.3=host.example.com" is accepted too (it is split for you).
+
 # --- logon path (only if your system is unusual) -------------------------
 # login_script    = .mvs-login   # one action per line, see docs/LOGIN.md
 # login_profile   = tk5          # tk4 | tk5 | vtam_applid
@@ -306,6 +313,34 @@ Env equivalents for the CLI: `MVS_LOGON_ROUTE`, `MVS_READY_PATTERN`, `MVS_LOGON_
 ```
 :MvsConfig          " shows the route in effect ("(automatic)" when unset)
 ```
+
+## TN3270E over TLS (port 992)
+
+If the host serves the 3270 session over TLS, point the plugin at the address and give it the
+name on the certificate:
+
+```ini
+# .mvs3270
+host     = 10.1.2.3
+port     = 992                    # x3270 uses TLS on 992
+tls_name = mainframe.example.com  # the name to verify, when it is not the address
+```
+
+The emulator is then started the way you would start it by hand — `wc3270 -port 992
+10.1.2.3=mainframe.example.com`:
+
+```
+s3270 -scriptport <free port> -model 4 -port 992 10.1.2.3=mainframe.example.com
+```
+
+`host = 10.1.2.3=mainframe.example.com` works as well (it is split into `host` + `tls_name`),
+but the separate key is better: the host is also used for the Hercules HTTP console URL and the
+card-reader address, and those want the plain address.
+
+If the connection fails, the error now carries the emulator's own words and the path of its log
+(`~/.cache/mvs3270/emulator-<port>.log`, `%LOCALAPPDATA%\mvs3270\emulator-<port>.err` on
+Windows) — usually `Connection refused` for a wrong port or a TLS complaint for a certificate
+mismatch.
 
 ## When connecting lands on a general logon screen
 

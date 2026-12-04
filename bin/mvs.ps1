@@ -356,7 +356,11 @@ function Read-ConfigFile([string]$path) {
         $key = $line.Substring(0, $idx).Trim().ToLowerInvariant()
         $val = $line.Substring($idx + 1).Trim().Trim('"').Trim("'")
         switch ($key) {
-            'host'        { $script:S.Host = $val }
+            'host'        {
+                if ($val -match '^([^=]+)=(.+)$') { $script:S.Host = $Matches[1]; if (-not $script:S.TlsName) { $script:S.TlsName = $Matches[2] } }
+                else { $script:S.Host = $val }
+            }
+            'tls_name'    { $script:S.TlsName = $val }
             'port'        { $script:S.Port = [int]$val }
             'http'        { $script:S.Http = [int]$val }
             'http_check'  { $script:S.HttpCheck = $val }

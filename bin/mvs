@@ -398,6 +398,7 @@ if [ -n "${CONFIG_FILE:-}" ]; then
                                      -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")
     case "$key" in
       host) MVS_HOST="$val" ;;
+      tls_name) MVS_TLS_NAME="$val" ;;
       port) MVS_PORT="$val" ;;
       http) MVS_HTTP="$val" ;;
       http_check) MVS_HTTP_CHECK="$val" ;;

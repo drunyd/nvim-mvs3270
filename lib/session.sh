@@ -19,6 +19,16 @@
 # from ~23 s to ~2 s (see ../m0/NOTES.md cost breakdown).
 
 MVS_HOST=${MVS_HOST:-192.168.1.142}
+# TLS (TN3270E on 992, or any port where the certificate name differs from the address):
+#   host = 10.1.2.3            tls_name = host.example.com
+#   host = 10.1.2.3=host.example.com      (the x3270 "host=name" form) is accepted too
+MVS_TLS_NAME=${MVS_TLS_NAME:-}
+case "$MVS_HOST" in
+  *=*)
+    MVS_TLS_NAME="${MVS_TLS_NAME:-${MVS_HOST#*=}}"
+    MVS_HOST="${MVS_HOST%%=*}"
+    ;;
+esac
 MVS_PORT=${MVS_PORT:-3270}
 MVS_HTTP=${MVS_HTTP:-8038}
 MVS_USER=${MVS_USER:-HERC01}
@@ -195,16 +205,29 @@ session_start() {
   else
     _mvs_port=$MVS_SP
   fi
-  s3270 -scriptport "$_mvs_port" -model "$MVS_MODEL" "$MVS_HOST" "$MVS_PORT" \
-        >"/tmp/mvs3270.$_mvs_port.log" 2>&1 &
+  local emu_log="$MVS_CACHE/emulator-$_mvs_port.log"
+  local hostarg="$MVS_HOST"
+  [ -n "$MVS_TLS_NAME" ] && hostarg="$MVS_HOST=$MVS_TLS_NAME"
+  # -port takes the port and the host is ONE positional: "host=name" (the TLS name to
+  # verify) must not be split into two arguments. Port 992 means TLS to x3270.
+  s3270 -scriptport "$_mvs_port" -model "$MVS_MODEL" -port "$MVS_PORT" "$hostarg" \
+        >"$emu_log" 2>&1 &
   _mvs_pid=$!
   export X3270PORT=$_mvs_port
   local i=0
   while [ $i -lt 80 ]; do
     [ -n "$(scrn 2>/dev/null | tr -d ' \n')" ] && return 0
+    # the emulator already gave up (bad host/port, TLS, ...): do not wait the full 4 s
+    kill -0 "$_mvs_pid" 2>/dev/null || break
     sleep 0.05; i=$((i + 1))
   done
-  echo "no response from $MVS_HOST:$MVS_PORT" >&2
+  # its own words are the interesting part: "Connection refused", a TLS complaint, ...
+  local reason=""
+  if [ -s "$emu_log" ]; then
+    reason=$(grep -v '^[[:space:]]*$' "$emu_log" | tail -3 | tr '\n' '|' | sed -e 's/|$//' -e 's/  */ /g')
+  fi
+  echo "emulator did not open its script port $_mvs_port (tried ${hostarg}:$MVS_PORT model $MVS_MODEL)${reason:+: $reason} - its output is in $emu_log" >&2
+  mvs_diag "emulator failed: ${reason:-unknown} (log $emu_log)"
   return 4
 }
 

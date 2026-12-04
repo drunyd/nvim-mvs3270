@@ -70,6 +70,14 @@ Without `--config`, `bin/mvs` walks up from the working directory looking for `.
 `mvs export`, `mvs status`, `mvs sync` pick up host/user/pass/mask and the mirror keys
 without arguments. `--config FILE` still wins when given.
 
+### 2.0b TLS and the emulator argument
+
+The emulator is started with `-port <port>` and **one** positional host:
+`s3270 -scriptport P -model M -port 992 10.1.2.3=mainframe.example.com`. The `host=name` form is
+x3270's way of saying "connect here, but verify the certificate against this name"; it must not be
+split into two arguments. `tls_name` (or `host = ip=name`, which is split) provides the name. Port
+992 selects TLS.
+
 ### 2.0a Logon route (`logon_route`, `ready_pattern`, `logon_enter_limit`)
 
 Between "password accepted" and a TSO command prompt there is no fixed sequence: welcome text,

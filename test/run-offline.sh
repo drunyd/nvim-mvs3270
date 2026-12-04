@@ -14,6 +14,10 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/mirror_plugin.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== emulator invocation (port, TLS name)"
+bash "$HERE/test/emulator_args.sh" || fail=1
+
+echo
 echo "== login script engine (simulated screen)"
 bash "$HERE/test/login_script.sh" || fail=1
 

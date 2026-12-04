@@ -70,7 +70,8 @@ function M.show_config()
     ("emulator   : %s"):format(M.config.emulator or "s3270"),
     ("project    : %s"):format(M.project.path or "(none found)"),
     ("looked from: %s"):format(M.project.from or project_start()),
-    ("host       : %s:%s (http %s, %s)"):format(M.config.host, M.config.port,
+    ("host       : %s%s:%s (http %s, %s)"):format(M.config.host,
+      M.config.tls_name and ("=" .. M.config.tls_name) or "", M.config.port,
       M.config.http, M.config.http_check or "auto"),
     ("user       : %s"):format(M.config.user),
     ("mode       : %s%s"):format(M.config.mode or "worker",
@@ -104,7 +105,7 @@ local PROJECT_KEYS = {
   "two_phase", "backup", "mask", "page_delay", "log_lines", "mode", "attach_port",
   "cli_kind", "cli_path", "emulator", "http_check",
   "logon_route", "ready_pattern", "logon_enter_limit",
-  "login_script", "login_profile", "applid", "login_timeout",
+  "login_script", "login_profile", "applid", "login_timeout", "tls_name",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
   "filetype_detect", "filetypes",
 }
@@ -150,6 +151,7 @@ sync_cli = function()
     label = resolved.label,
     env = {
       MVS_HOST = M.config.host,
+      MVS_TLS_NAME = M.config.tls_name,
       MVS_PORT = tostring(M.config.port),
       MVS_HTTP = tostring(M.config.http),
       MVS_HTTP_CHECK = M.config.http_check or "auto",
