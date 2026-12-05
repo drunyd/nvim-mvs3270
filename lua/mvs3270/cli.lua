@@ -32,6 +32,9 @@ function M.run(args, opts, cb)
   local cmd = {}
   if cfg.cmd then vim.list_extend(cmd, cfg.cmd) end
   if want_json then table.insert(cmd, "--json") end
+  if cfg.config_file then
+    table.insert(cmd, "--config"); table.insert(cmd, cfg.config_file)
+  end
   if cfg.attach then
     table.insert(cmd, "--attach"); table.insert(cmd, tostring(cfg.attach))
   end
@@ -44,8 +47,10 @@ function M.run(args, opts, cb)
 
   -- stream stderr while the command runs: lines starting with '#' are progress events,
   -- everything else is a warning the task log shows as such
+  local stderr_seen = {}
   local function on_stderr(_, data)
     if not data or data == "" then return end
+    table.insert(stderr_seen, data)
     vim.schedule(function()
       local ok_tasks, tasks = pcall(require, "mvs3270.tasks")
       if ok_tasks and tasks.is_running() then tasks.append(data) end
@@ -55,7 +60,8 @@ function M.run(args, opts, cb)
   local ok, proc = pcall(vim.system, cmd, { text = true, env = env, stderr = on_stderr }, function(res)
     vim.schedule(function()
       local out = res.stdout or ""
-      local err = res.stderr or ""
+      -- the streaming callback consumes stderr; keep what it saw so errors still say something
+      local err = res.stderr or table.concat(stderr_seen)
       if res.code ~= 0 then
         return cb(nil, err ~= "" and err or ("mvs exited " .. tostring(res.code)), res.code)
       end

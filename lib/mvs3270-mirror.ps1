@@ -290,8 +290,8 @@ function Resolve-MirrorPath([string]$path) {
     return @{ Error = ("{0} is not part of the mirror manifest" -f $path); Code = 3 }
 }
 
-function Invoke-Which([string]$path) {
-    Initialize-Mirror ''
+function Invoke-Which([string]$path, [string]$to) {
+    if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }
     Assert-Manifest
     $r = Resolve-MirrorPath $path
     if ($r.Error) { Emit-Error ('which: ' + $r.Error) 3 }

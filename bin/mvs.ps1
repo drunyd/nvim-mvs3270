@@ -483,7 +483,7 @@ try {
         'put'     { if ($CmdArgs.Count -lt 1) { Emit-Error 'put needs a file' 2 }
                     Invoke-MirrorPut $CmdArgs[0] $script:Force $script:DryRun }
         'which'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'which needs a file' 2 }
-                    Invoke-Which $CmdArgs[0] }
+                    Invoke-Which $CmdArgs[0] $script:MirrorTo }
         'forget'  { if ($CmdArgs.Count -lt 1) { Emit-Error 'forget needs an id or a path' 2 }
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }

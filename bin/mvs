@@ -451,7 +451,7 @@ case "$CMD" in
   forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
   stage)    cmd_stage "${ARGS[@]}" ;;
   upload)   cmd_upload "${ARGS[@]}" ;;
-  which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[0]}" ;;
+  which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[@]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;
   log)      cmd_log "${ARGS[0]:-40}" ;;

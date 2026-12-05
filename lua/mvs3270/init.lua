@@ -151,6 +151,7 @@ sync_cli = function()
   cli.setup({
     cmd = resolved.cmd,
     label = resolved.label,
+    config_file = M.project.path,
     env = {
       MVS_HOST = M.config.host,
       MVS_TLS_NAME = M.config.tls_name,
@@ -470,7 +471,7 @@ end
 
 --- Which MVS name does a local path belong to? (nil when it is not in the mirror)
 function M.which(path, cb)
-  cli.run({ "which", path }, { json = true }, function(res, err)
+  cli.run({ "which", path, "--to", M.mirror_dir() }, { json = true }, function(res, err)
     if not res then return cb(nil, err) end
     cb(res, nil)
   end)
@@ -478,7 +479,7 @@ end
 
 --- List what a mask matches, with members - one session, no transfers.
 M.export_list = with_pass(function(mask, cb)
-  local args = { "export", mask or "", "--list" }
+  local args = { "export", mask or "", "--list", "--to", M.mirror_dir() }
   cli.run(args, { json = true }, function(res, err, code)
     if not res then return cb(nil, err, code) end
     cb(res.datasets or {}, nil, 0)
@@ -492,7 +493,7 @@ function M.cancelled(code) return code == 130 end
 M.export_run = with_pass(function(mask, ids, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "export", mask or "" }
+  local args = { "export", mask or "", "--to", M.mirror_dir() }
   if opts.select and opts.select ~= "" then
     table.insert(args, "--select"); table.insert(args, opts.select)
   elseif ids and #ids > 0 then
@@ -511,7 +512,7 @@ end)
 M.status = with_pass(function(opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "status" }
+  local args = { "status", "--to", M.mirror_dir() }
   if opts.remote then table.insert(args, "--remote") end
   cli.run(args, { json = true }, function(res, err, code)
     if not res then return cb(nil, err, code) end
@@ -522,7 +523,7 @@ end)
 M.sync = with_pass(function(ids, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "sync" }
+  local args = { "sync", "--to", M.mirror_dir() }
   if ids and #ids > 0 then
     table.insert(args, "--select"); table.insert(args, table.concat(ids, ","))
   end
@@ -582,7 +583,7 @@ end)
 M.put = with_pass(function(path, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "put", path }
+  local args = { "put", path, "--to", M.mirror_dir() }
   if opts.force then table.insert(args, "--force") end
   cli.run(args, { json = true }, function(res, err, code)
     if not res then return cb(nil, err, code) end
@@ -729,7 +730,7 @@ end
 M.forget = function(items, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "forget" }
+  local args = { "forget", "--to", M.mirror_dir() }
   vim.list_extend(args, items)
   if opts.keep_local then table.insert(args, "--keep-local") end
   if opts.ignore == false then table.insert(args, "--no-ignore") end

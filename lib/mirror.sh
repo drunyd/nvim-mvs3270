@@ -472,9 +472,19 @@ which_resolve() { # which_resolve <path>; sets WHICH_* (returns 2 or 3 on failur
 which_clear() { WHICH_ID=""; WHICH_DS=""; WHICH_MEMBER=""; WHICH_KIND=""; WHICH_TRACKED=true; WHICH_ERR=""; }
 
 cmd_which() {
-  mirror_init || exit 2
+  local path="" to=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --to) to="$2"; shift ;;
+      --to=*) to="${1#*=}" ;;
+      -*) echo "which: unknown option $1" >&2; exit 2 ;;
+      *) path="$1" ;;
+    esac
+    shift
+  done
+  if [ -n "$to" ]; then mirror_init "$to" || exit 2; else mirror_init || exit 2; fi
   mirror_need_manifest
-  which_resolve "$1" || { echo "which: ${WHICH_ERR:-cannot resolve $1}" >&2; exit 3; }
+  which_resolve "$path" || { echo "which: ${WHICH_ERR:-cannot resolve $path}" >&2; exit 3; }
   if [ "$JSON" = 1 ]; then
     printf '{"id":"%s","ds":"%s","member":"%s","kind":"%s","tracked":%s}\n' \
       "$(jesc "$WHICH_ID")" "$(jesc "$WHICH_DS")" "$(jesc "$WHICH_MEMBER")" \
