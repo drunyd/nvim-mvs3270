@@ -22,6 +22,8 @@ M.defaults = {
   applid = nil,             -- ${APPLID} in a script / the vtam_applid profile
   login_timeout = nil,      -- ms a wait: step may take (default 10000)
   statusline = true,        -- append the task status to the statusline
+  tasks_open = true,        -- show the :MvsTasks split automatically
+  tasks_height = 8,         -- how many lines the split gets
   ready_pattern = nil,      -- what counts as a command prompt (default: READY)
   logon_enter_limit = nil,  -- Enters without a screen change before giving up (default 3)
   -- session
@@ -64,7 +66,8 @@ M.groups = {
   cli = { kind = "cli_kind", path = "cli_path", command = "cli_command",
           page_delay = "page_delay", log_lines = "log_lines" },
   emulator = { binary = "emulator" },
-  ui = { notifier = "notifier", statusline = "statusline" },
+  ui = { notifier = "notifier", statusline = "statusline",
+         tasks_open = "tasks_open", tasks_height = "tasks_height" },
 }
 
 local BOOL_KEYS = { two_phase = true, backup = true, mirror_autosave = true,

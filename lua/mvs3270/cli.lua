@@ -45,6 +45,37 @@ function M.run(args, opts, cb)
     if v ~= nil then env[k] = v end
   end
 
+  -- A call made outside a grouped flow (list, info, read, tso, ...) shows up in the task log
+  -- too: begin one, hand it the progress/cancel variables, finish it when the command exits.
+  local ok_tasks, tasks = pcall(require, "mvs3270.tasks")
+  local auto = nil
+  if ok_tasks and not tasks.is_running() then
+    local label = args[1] or "mvs"
+    for i = 2, #args do
+      if args[i]:sub(1, 2) ~= "--" then label = label .. " " .. args[i] end
+    end
+    auto = tasks.begin(label)
+    if auto then
+      for k, v in pairs(auto) do env[k] = v end
+    end
+  end
+
+  local function finish_auto(code, err)
+    if not auto then return end
+    local ok = (code == 0)
+    local summary
+    if ok then
+      summary = ("%s done"):format(table.concat(args, " "))
+    elseif code == 130 then
+      summary = ("%s cancelled"):format(table.concat(args, " "))
+    else
+      summary = ("%s failed: %s"):format(table.concat(args, " "),
+        (err or ("exit " .. tostring(code))):gsub("\n.*", ""))
+    end
+    tasks.finish(summary, ok or code == 130)
+    auto = nil
+  end
+
   -- stream stderr while the command runs: lines starting with '#' are progress events,
   -- everything else is a warning the task log shows as such
   local stderr_seen = {}
@@ -63,19 +94,29 @@ function M.run(args, opts, cb)
       -- the streaming callback consumes stderr; keep what it saw so errors still say something
       local err = res.stderr or table.concat(stderr_seen)
       if res.code ~= 0 then
+        finish_auto(res.code, err)
         return cb(nil, err ~= "" and err or ("mvs exited " .. tostring(res.code)), res.code)
       end
-      if not want_json then return cb(out, nil, 0) end
+      if not want_json then
+        finish_auto(0)
+        return cb(out, nil, 0)
+      end
       local trimmed = out:gsub("^%s+", ""):gsub("%s+$", "")
-      if trimmed == "" then return cb(nil, "empty response", 1) end
+      if trimmed == "" then
+        finish_auto(1, "empty response")
+        return cb(nil, "empty response", 1)
+      end
       local dec_ok, decoded = pcall(vim.json.decode, trimmed)
       if not dec_ok then
+        finish_auto(1, "cannot parse JSON")
         return cb(nil, "cannot parse JSON: " .. trimmed:sub(1, 200), 1)
       end
+      finish_auto(0)
       cb(decoded, nil, 0)
     end)
   end)
   if not ok then
+    finish_auto(1, tostring(proc))
     return cb(nil, "cannot run " .. M.label() .. ": " .. tostring(proc), 1)
   end
 end

@@ -148,6 +148,7 @@ sync_cli = function()
   local resolved = config.resolve_cli(M.config, root)
   M.resolved = resolved
   buf.set_extra(M.config.filetypes)
+  tasks.configure({ autoopen = M.config.tasks_open, height = M.config.tasks_height })
   cli.setup({
     cmd = resolved.cmd,
     label = resolved.label,

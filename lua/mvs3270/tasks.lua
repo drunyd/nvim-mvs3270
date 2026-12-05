@@ -8,6 +8,15 @@ local M = {}
 
 local MAX_LINES = 2000
 
+-- configured by the plugin: whether the split appears by itself, and how tall it is
+local options = { autoopen = true, height = 8 }
+
+function M.configure(t)
+  if type(t) ~= "table" then return end
+  if t.autoopen ~= nil then options.autoopen = t.autoopen and true or false end
+  if t.height then options.height = t.height end
+end
+
 local state = {
   buf = nil,
   win = nil,
@@ -87,12 +96,14 @@ function M.open(opts)
   opts = opts or {}
   local buf = ensure_buf()
   if state.win and vim.api.nvim_win_is_valid(state.win) then
-    vim.api.nvim_set_current_win(state.win)
+    if opts.focus then vim.api.nvim_set_current_win(state.win) end
     return state.win
   end
-  vim.cmd("botright split")
-  local win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(win, buf)
+  -- enter = false: the split appears, but the cursor stays where it was
+  local win = vim.api.nvim_open_win(buf, opts.focus and true or false, {
+    split = "below",
+    win = vim.api.nvim_get_current_win(),
+  })
   vim.api.nvim_win_set_height(win, opts.height or 8)
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
@@ -167,7 +178,14 @@ function M.append(line)
   if state.win and vim.api.nvim_win_is_valid(state.win) then redraw() end
 end
 
---- A command is starting.  opts: { label, progress = true }
+--- A command is starting because of `cli.run` (not a grouped flow).
+--- Returns the env to hand to the CLI, or nil when a task is already running.
+function M.begin(label, opts)
+  if state.running then return nil end
+  return M.start(label, opts)
+end
+
+--- A command is starting.  opts: { label, focus, clear }
 --- Returns an env table the CLI understands.
 function M.start(label, opts)
   opts = opts or {}
@@ -176,8 +194,10 @@ function M.start(label, opts)
   state.done_ok = nil
   state.stage = ""
   state.started = os.time()
-  state.lines = {}
   state.follow = true
+  -- the log is a running commentary: a new command gets a separator, not a reset
+  if opts.clear then state.lines = {} end
+  table.insert(state.lines, ("%s  ── %s"):format(stamp(), label or "working"))
   if opts.cancel ~= false then
     state.cancel_file = vim.fn.tempname()
     vim.fn.delete(state.cancel_file)
@@ -185,8 +205,10 @@ function M.start(label, opts)
     state.cancel_file = nil
   end
   start_timer()
-  -- always on, as agreed: the split is the progress display
-  M.open({ height = opts.height or 8 })
+  -- visible by default (as agreed), but never in the way: no focus change
+  if options.autoopen or opts.open then
+    M.open({ height = opts.height or options.height, focus = opts.focus or false })
+  end
   redraw()
   return {
     MVS_PROGRESS = "1",

@@ -263,6 +263,8 @@ mirror_root         = mvs   # folder that holds the mirror
 mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
+tasks_open          = true  # show the :MvsTasks split while anything runs
+tasks_height        = 8     # its height
 
 # --- TLS / TN3270E ------------------------------------------------------
 # Most systems: plain TN3270 on 3270 (TK4-/TK5) or 23. Some serve TN3270E over TLS on 992,
@@ -727,8 +729,9 @@ Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 
 ## Seeing what is running: `:MvsTasks`
 
-Every bulk operation — export, sync, push, put — shows a task log in a split at the bottom while
-it runs, and keeps it afterwards:
+Every command shows a task log in a split at the bottom while it runs — `:MvsList`, `:MvsEdit`,
+`:MvsInfo`, `:MvsHealth`, `:MvsTso`, the exports and pushes alike — and the log keeps growing
+across commands instead of resetting:
 
 ```
  MVS tasks — export HERC01.PRACTICE.JCL   done
@@ -753,6 +756,12 @@ that is not an event shows as `! warning`, so a problem is visible where it happ
 | `c` | clear it |
 | `f` | toggle follow (auto-scroll) |
 | `x` | **cancel** the running command |
+
+The split opens **without taking the cursor**: you keep working in whatever buffer you were in. It
+stays where it is once opened, and each new command adds a `── command …` separator followed by its
+stages, so it doubles as a session history. `c` clears it, `q` closes it (the next command reopens
+it), and `tasks_open = false` in `setup()` (or `tasks_open = false` in `.mvs3270`) keeps it closed
+until you ask with `:MvsTasks`.
 
 Cancelling is safe by construction: the plugin drops a file, the CLI checks it **between two
 items** — never during a transfer — so the current file finishes, the session is logged off

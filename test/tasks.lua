@@ -85,6 +85,24 @@ local ok, res = pcall(function()
 end)
 print("MVS_PROGRESS     : " .. tostring(res))
 
+print("== every CLI call shows up, even outside a bulk flow")
+-- a plain mvs.list() must open the split and append its stages
+tasks.finish("reset", true)
+local l
+mvs.list("HERC01.A.JCL", function(r) l = r end)
+vim.wait(20000, function() return l ~= nil end, 100)
+local after_list = read_all()
+print("plain call logged: " .. tostring(after_list:find("list HERC01.A.JCL", 1, true) ~= nil))
+print("stages under it  : " .. tostring(after_list:find("connect 10.0.0.5:992", 1, true) ~= nil))
+
+print("== the log accumulates across commands")
+local i
+mvs.info("HERC01.A.JCL", function(r) i = r end)
+vim.wait(20000, function() return i ~= nil end, 100)
+local both = read_all()
+print("first command kept: " .. tostring(both:find("list HERC01.A.JCL", 1, true) ~= nil))
+print("second appended   : " .. tostring(both:find("info HERC01.A.JCL", 1, true) ~= nil))
+
 print("== cancel writes the file the CLI watches")
 local env = tasks.start("long task")
 local cancelfile = env.MVS_CANCEL_FILE
@@ -93,4 +111,17 @@ tasks.cancel()
 print("cancel file written: " .. tostring(vim.fn.filereadable(cancelfile) == 1))
 tasks.finish("cancelled", false)
 print("status after     : " .. vim.inspect(require("mvs3270").status_line()))
+print("== tasks_open = false keeps the split closed")
+mvs.setup({ cli_command = { tmp .. "/bin/mvs" }, pass = "x", mirror_root = "mvs", tasks_open = false })
+-- close whatever is open first
+require("mvs3270.tasks").close()
+local z
+mvs.list("HERC01.A.JCL", function(r) z = r end)
+vim.wait(20000, function() return z ~= nil end, 100)
+local open = false
+for _, w in ipairs(vim.api.nvim_list_wins()) do
+  if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):find("mvs://tasks", 1, true) then open = true end
+end
+print("split stays closed: " .. tostring(not open))
+
 print("tasks test done")
