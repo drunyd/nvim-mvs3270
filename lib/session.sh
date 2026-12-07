@@ -837,6 +837,116 @@ mvs_logoff() {
   return 0
 }
 
+mvs_ready() { # force a freshly painted READY prompt with a real input field
+  act Clear; sleep 0.1
+  act Enter
+  _wait_pat "$MVS_READY_PATTERN" 5000 || true
+}
+
+_page_loop() { # collects paged output; writes to $1, echoes the page count
+  local outfile="$1" page=0 out marker
+  : > "$outfile"
+  while [ "$page" -lt 60 ]; do
+    page=$((page + 1))
+    out=$(scrn | sed -e 's/[[:space:]]*$//')
+    marker=$(printf '%s\n' "$out" | grep -cE '^ *\*\*\* *$')
+    printf '%s\n' "$out" \
+      | grep -vE '^ *$|^ *READY *$|^ *\*\*\* *$' >> "$outfile"
+    [ "$marker" -eq 0 ] && break
+    act Enter
+    _unlock || _wait_pat "\*\*\*|READY" 10000 || true
+    _wait_pat "\*\*\*|READY" 10000 || true
+    [ -n "${MVS_PAGE_DELAY:-}" ] && sleep "$MVS_PAGE_DELAY"
+  done
+  echo "$page"
+}
+
+_clear_reenter() { # answer a "REENTER -" prompt, leaving a command prompt behind
+  scrn | grep -q "REENTER" || return 1
+  _log "TSO rejected the last command (REENTER) - clearing"
+  act Clear; sleep 0.2; act Enter
+  _wait_pat "$MVS_READY_PATTERN" 5000 || true
+  return 0
+}
+
+mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
+  mvs_login || return $?
+  _progress tso "$1"
+  mvs_ready
+  act "String(\"$1\")"
+  act Enter
+  _unlock || _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
+  _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
+  MVS_OUT=$(mktemp)
+  local pages
+  pages=$(_page_loop "$MVS_OUT")
+  _clear_reenter || true
+  grep -vF "$1" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
+  _vlog "tso: $pages page(s)"
+  return 0
+}
+
+mvs_tso_long() { # mvs_tso_long <command>; output lands in $MVS_OUT
+  local text="$1" chunk="" word width="${MVS_TSO_WIDTH:-68}"
+  mvs_login || return $?
+  mvs_ready
+  local -a words=()
+  read -r -a words <<<"$text"
+  local i=0
+  while [ "$i" -lt "${#words[@]}" ]; do
+    word="${words[$i]}"
+    if [ -z "$chunk" ]; then
+      chunk="$word"
+    elif [ $(( ${#chunk} + 1 + ${#word} )) -le "$width" ]; then
+      chunk="$chunk $word"
+    else
+      act "String(\"$chunk\")"; act Enter
+      _wait_pat "REENTER|READY|\\*\\*\\*" 15000 || true
+      chunk="$word"
+    fi
+    i=$((i + 1))
+  done
+  [ -n "$chunk" ] && { act "String(\"$chunk\")"; act Enter; }
+  # a rejected line leaves TSO at "REENTER -": clear it, or the next command is eaten
+  if scrn | grep -q "REENTER"; then
+    MVS_LAST_ERROR="TSO rejected the command (REENTER)"
+    act Clear; sleep 0.2; act Enter
+    _wait_pat "$MVS_READY_PATTERN" 5000 || true
+    MVS_OUT=$(mktemp); scrn > "$MVS_OUT"
+    return 1
+  fi
+  _unlock || _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
+  _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
+  MVS_OUT=$(mktemp)
+  _page_loop "$MVS_OUT" >/dev/null
+  grep -vF "$chunk" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
+  return 0
+}
+
+mvs_tso_ok() {
+  mvs_tso "$1" || return 1
+  if grep -qiE "ALREADY EXISTS|NOT FOUND|INVALID|COMMAND NOT|NOT AUTHORIZED|FAILED|IKJ5[0-9]+I .*(ERROR|NOT)" "$MVS_OUT" 2>/dev/null; then
+    MVS_LAST_ERROR=$(grep -iE "ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED|FAILED" "$MVS_OUT" | head -1)
+    return 1
+  fi
+  return 0
+}
+
+xfer_get() { # xfer_get <DS(MEM)> <localfile>
+  local host="$1" local="$2"
+  _progress get "$host"
+  mvs_ready
+  rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
+  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"
+}
+
+xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]
+  local host="$1" local="$2" extra="${3:-}"
+  _progress put "$host"
+  mvs_ready
+  act "Transfer(Direction=send,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace${extra:+,$extra})"
+}
+
 # ---------------------------------------------------------------- console (8038)
 mvs_console() { # MVS console command; "/" prefix = guest OS, no prefix = Hercules
   if ! _http_available; then
