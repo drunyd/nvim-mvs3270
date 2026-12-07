@@ -908,6 +908,29 @@ leave a panel behind, and `LOGOFF` typed into a panel is silently ignored. If th
 cannot be confirmed you get a `✗ fail` line in `:MvsTasks` and a warning notification, because a
 userid left logged on matters.
 
+### When a transfer fails and the screen says nothing
+
+```
+set MVS_EMULATOR_TRACE=1            # Windows: $env:MVS_EMULATOR_TRACE = '1'
+```
+
+restarts the session with `-trace -tracefile`, so s3270 records the IND$FILE exchange. Every
+transfer failure also writes a block like this into the log (`mvs log`, or
+`%LOCALAPPDATA%\mvs3270\last.log`):
+
+```
+--- transfer failure (2026-02-11 14:03:22) ---
+action: Transfer(Direction=receive,HostFile='HERC01.PRACTICE.JCL(MYJOB)',LocalFile=C:\…\mvs1f2a.tmp,…)
+screen:
+ READY  IND$FILE GET 'HERC01.PRACTICE.JCL(MYJOB)' ASCII CRLF
+ IND$FILE ended with RC=12
+emulator err (…\emulator-4517.err):
+trace (last 40):
+```
+
+That `action:` line is the exact host file name we asked for — the usual culprit when the same
+few members fail every time (a member name the host does not have in that form).
+
 `recover` needs the HTTP console (`http = 8039` on TK5, `8038` on TK4-) and ends **all** TSO
 sessions on the system. It is a TSO restart, not a system restart: JES2, VTAM and running batch jobs
 are untouched. The manual equivalent is in [`docs/TK5.md`](docs/TK5.md).

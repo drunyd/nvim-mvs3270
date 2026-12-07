@@ -237,6 +237,11 @@ function Start-EmulatorProcess {
     $hostArg = $script:S.Host
     if ($script:S.TlsName) { $hostArg = ('{0}={1}' -f $script:S.Host, $script:S.TlsName) }
     $argList = @('-scriptport', "$port", '-model', "$($script:S.Model)", '-port', "$($script:S.Port)", $hostArg)
+    if ($env:MVS_EMULATOR_TRACE -eq '1') {
+        # the IND$FILE exchange, for when a transfer fails and the screen says nothing useful
+        $argList += @('-trace', '-tracefile', (Join-Path $script:S.CacheDir ('trace-{0}.log' -f $port)))
+        Write-Progress2 'note' ('emulator trace: {0}' -f (Join-Path $script:S.CacheDir ('trace-{0}.log' -f $port)))
+    }
 
     # The emulator runs windowless: keep what it says, or a failure is just "the port did
     # not open" with no reason. Two files, because Start-Process wants separate streams.
@@ -914,7 +919,7 @@ function Wait-FileReady([string]$path, [int]$timeoutMs = 3000) {
     }
 }
 
-function Read-AllBytes([string]$path, [int]$timeoutMs = 5000) {
+function Read-AllBytes([string]$path, [int]$timeoutMs = 20000) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     while ($true) {
         try { return [IO.File]::ReadAllBytes($path) }
@@ -926,23 +931,50 @@ function Read-AllBytes([string]$path, [int]$timeoutMs = 5000) {
 }
 
 # When a transfer fails x3270 says just "error"; the reason is on the screen and in its log.
+function Get-EmulatorLogPath([string]$kind) {
+    $p = Join-Path $script:S.CacheDir ("emulator-{0}.{1}" -f $script:S.ScriptPort, $kind)
+    if (Test-Path $p) { return $p }
+    $newest = Get-ChildItem $script:S.CacheDir -Filter ("emulator-*." + $kind) -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newest) { return $newest.FullName }
+    return $null
+}
+
 function Get-XferDetail {
     $bits = @()
     try {
-        $screen = @((Get-Screen) -split "`n" | Where-Object { $_.Trim() -ne '' -and
-            $_ -notmatch '^\s*(READY|==>|Command ===>|Option ===>|\$)\s*$' })
-        if ($screen.Count) { $bits += ('screen: ' + (($screen | Select-Object -Last 3) -join ' / ').Trim()) }
+        # unfiltered: "READY" alone means the host never saw the request
+        $screen = @((Get-Screen) -split "`n" | Where-Object { $_.Trim() -ne '' })
+        if ($screen.Count) { $bits += ('screen: ' + (($screen | Select-Object -Last 6) -join ' / ').Trim()) }
     } catch { }
-    try {
-        $errLog = Join-Path $script:S.CacheDir ("emulator-{0}.err" -f $script:S.ScriptPort)
-        if (Test-Path $errLog) {
-            $emul = @(Get-Content $errLog | Where-Object { $_.Trim() -ne '' })
-            if ($emul.Count) { $bits += ('emulator: ' + (($emul | Select-Object -Last 2) -join ' / ').Trim()) }
-        }
-    } catch { }
+    foreach ($kind in @('err', 'out')) {
+        try {
+            $f = Get-EmulatorLogPath $kind
+            if ($f) {
+                $emul = @(Get-Content $f | Where-Object { $_.Trim() -ne '' })
+                if ($emul.Count) { $bits += ('emulator: ' + (($emul | Select-Object -Last 4) -join ' / ').Trim()) }
+            }
+        } catch { }
+    }
     $line = ($bits -join '; ')
-    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    if ($line.Length -gt 600) { $line = $line.Substring(0, 600) }
     return $line
+}
+
+function Write-XferDump([string]$action) {
+    $lines = @()
+    $lines += ('--- transfer failure ({0}) ---' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
+    $lines += ('action: {0}' -f $action)
+    $lines += 'screen:'
+    try { $lines += @((Get-Screen) -split "`n" | ForEach-Object { $_.TrimEnd() }) } catch { }
+    foreach ($kind in @('err', 'out')) {
+        $f = Get-EmulatorLogPath $kind
+        if ($f) { $lines += ('emulator {0} ({1}):' -f $kind, $f); $lines += @(Get-Content $f -ErrorAction SilentlyContinue | Select-Object -Last 20) }
+    }
+    $trace = Join-Path $script:S.CacheDir ('trace-{0}.log' -f $script:S.ScriptPort)
+    if (Test-Path $trace) { $lines += 'trace (last 40):'; $lines += @(Get-Content $trace | Select-Object -Last 40) }
+    $lines += '--- end ---'
+    Add-Log ($lines -join "`n")
 }
 
 function Transfer-Get([string]$spec, [string]$localFile) {
@@ -962,6 +994,7 @@ function Transfer-Get([string]$spec, [string]$localFile) {
         if (Test-Path $localFile) { Remove-Item -Force $localFile -ErrorAction SilentlyContinue }
         [void](Invoke-Action $action)
         if ($script:S.LastError) {
+            Write-XferDump $action
             $detail = Get-XferDetail
             $msg = 'transfer failed: {0}{1}' -f $first, $(if ($detail) { ' - ' + $detail } else { '' })
             Add-Log ('transfer of {0} failed: {1}' -f $spec, $msg)
@@ -990,6 +1023,7 @@ function Transfer-Put([string]$spec, [string]$localFile) {
         if (Test-Path $localFile) { Remove-Item -Force $localFile -ErrorAction SilentlyContinue }
         [void](Invoke-Action $action)
         if ($script:S.LastError) {
+            Write-XferDump $action
             $detail = Get-XferDetail
             $msg = 'transfer failed: {0}{1}' -f $first, $(if ($detail) { ' - ' + $detail } else { '' })
             Add-Log ('transfer of {0} failed: {1}' -f $spec, $msg)

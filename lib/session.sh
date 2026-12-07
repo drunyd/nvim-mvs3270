@@ -252,8 +252,14 @@ session_start() {
   [ -n "$MVS_TLS_NAME" ] && hostarg="$MVS_HOST=$MVS_TLS_NAME"
   # -port takes the port and the host is ONE positional: "host=name" (the TLS name to
   # verify) must not be split into two arguments. Port 992 means TLS to x3270.
+  local trace_args=()
+  if [ "${MVS_EMULATOR_TRACE:-0}" = 1 ]; then
+    # the IND$FILE exchange, for when a transfer fails and the screen says nothing useful
+    trace_args=(-trace -tracefile "$MVS_CACHE/trace-$_mvs_port.log")
+    _progress note "emulator trace: $MVS_CACHE/trace-$_mvs_port.log"
+  fi
   s3270 -scriptport "$_mvs_port" -model "$MVS_MODEL" -port "$MVS_PORT" "$hostarg" \
-        >"$emu_log" 2>&1 &
+        "${trace_args[@]}" >"$emu_log" 2>&1 &
   _mvs_pid=$!
   export X3270PORT=$_mvs_port
   local i=0
@@ -938,12 +944,26 @@ mvs_tso_ok() {
 
 _xfer_detail() { # one line: what the screen and the emulator log say right now
   local screen emul
-  screen=$(scrn 2>/dev/null | grep -v '^[[:space:]]*$' | grep -vE '^(READY|==>|Command ===>|Option ===>|\$)[[:space:]]*$' | tail -3 | tr '\n' '/' | tr -s ' ')
-  emul=$(grep -v '^[[:space:]]*$' "$MVS_CACHE/emulator-$_mvs_port.log" 2>/dev/null | tail -2 | tr '\n' '/' | tr -s ' ')
+  # the screen first, unfiltered: "READY" alone means the host never saw the request
+  screen=$(scrn 2>/dev/null | grep -v '^[[:space:]]*$' | tail -6 | tr '\n' '/' | tr -s ' ')
+  emul=$(grep -v '^[[:space:]]*$' "$MVS_CACHE/emulator-$_mvs_port.log" 2>/dev/null | tail -4 | tr '\n' '/' | tr -s ' ')
   local out=""
   [ -n "$screen" ] && out="screen: ${screen%/}"
   [ -n "$emul" ] && out="${out:+$out; }emulator: ${emul%/}"
-  printf '%s' "${out:0:300}"
+  printf '%s' "${out:0:600}"
+}
+
+_xfer_dump() { # the full picture into the log, once
+  {
+    printf '--- transfer failure (%s) ---\n' "$(date '+%F %T')"
+    printf 'action: %s\n' "$1"
+    printf 'screen:\n'; scrn 2>/dev/null | sed -e 's/[[:space:]]*$//'
+    printf 'emulator log:\n'; tail -20 "$MVS_CACHE/emulator-$_mvs_port.log" 2>/dev/null
+    if [ -f "$MVS_CACHE/trace-$_mvs_port.log" ]; then
+      printf 'trace (last 40):\n'; tail -40 "$MVS_CACHE/trace-$_mvs_port.log" 2>/dev/null
+    fi
+    printf '--- end ---\n'
+  } >> "$MVS_LOG" 2>/dev/null
 }
 
 xfer_get() { # xfer_get <DS(MEM)> <localfile>
@@ -966,6 +986,7 @@ xfer_get() { # xfer_get <DS(MEM)> <localfile>
     _escape_to_prompt >/dev/null 2>&1 || mvs_ready
   done
   if [ -z "$ok" ]; then
+    _xfer_dump "Transfer(Direction=receive,HostFile='$host',LocalFile=$local,...)"
     local why; why=$(_xfer_detail)
     MVS_LAST_ERROR="${MVS_LAST_ERROR:-Transfer failed}${why:+ - $why}"
     _log "transfer of $host failed: ${MVS_LAST_ERROR}"
