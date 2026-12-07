@@ -18,6 +18,10 @@ echo "== emulator invocation (port, TLS name)"
 bash "$HERE/test/emulator_args.sh" || fail=1
 
 echo
+echo "== logoff path (simulated screen)"
+bash "$HERE/test/logoff.sh" || fail=1
+
+echo
 echo "== login script engine (simulated screen)"
 bash "$HERE/test/login_script.sh" || fail=1
 
