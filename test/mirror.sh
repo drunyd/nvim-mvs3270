@@ -331,6 +331,29 @@ check "its hash is still there"                 'grep -q "$sha_before" mvs/.mvs-
 check "status calls it unchanged"               'JSON=1 cmd_status 2>/dev/null | grep -q "\"modified\":0"'
 check "and it says why"                         'grep -q "keeping the copy we already have" "$WORK/out_keep.txt"'
 
+echo "== a member that takes the connection down is skipped, the rest still arrives"
+mkdir -p "$FAKE/HERC01.DROP.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.DROP.JCL.attrs"
+for i in 1 2 3; do printf '//D%s JOB\n' "$i" > "$FAKE/HERC01.DROP.JCL/D$i"; done
+rm -f "$WORK/restarts"
+mvs_session_restart() { echo x >> "$WORK/restarts"; return 0; }
+xfer_get() {
+  case "$1" in
+    *DROP*)
+      case "$1" in *'DROP.JCL(D2)'*) MVS_LAST_ERROR='tls: recv: error 10054 (an existing connection was forcibly closed by the remote host) disconnected'; return 5 ;; esac
+      local p; p=$(_plane "$1"); [ -f "$p" ] && { cp "$p" "$2"; return 0; } ;;
+  esac
+  if [ -f "$WORK/fail.txt" ] && grep -qxF -- "$1" "$WORK/fail.txt"; then MVS_LAST_ERROR="simulated transfer error"; return 5; fi
+  local p; p=$(_plane "$1"); [ -f "$p" ] || { MVS_LAST_ERROR="no such member: $1"; return 5; }; cp "$p" "$2"
+}
+( MVS_PROGRESS=1 cmd_export 'HERC01.DROP.JCL' --force ) > "$WORK/out_drop.txt" 2>&1; rc=$?
+check "the run reports a partial"           '[ "$rc" = 7 ]'
+check "it reconnected"                      '[ "$(wc -l < "$WORK/restarts")" = 1 ]'
+check "the dropped member is skipped"       'grep -q "dropped the connection" "$WORK/out_drop.txt"'
+check "the others were still downloaded"    '[ -f mvs/HERC01.DROP.JCL/D1 ] && [ -f mvs/HERC01.DROP.JCL/D3 ]'
+check "and only the dropped one is failed"  '[ "$(grep -c "#fail HERC01.DROP.JCL/D" "$WORK/out_drop.txt")" = 1 ]'
+unset -f mvs_session_restart
+
 echo "== a session that has gone bad stops the run instead of grinding"
 mkdir -p "$FAKE/HERC01.BAD.JCL"
 printf 'FB 80 800 PO\n' > "$FAKE/HERC01.BAD.JCL.attrs"

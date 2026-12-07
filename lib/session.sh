@@ -296,6 +296,26 @@ _mvs_attached=0
   return 0
 }
 
+# A transfer can take the whole connection down: the host drops the TLS session mid-transfer
+# ("tls: recv: error 10054 ... forcibly closed", "disconnected"), and then every later Transfer
+# fails with a bare "error" because there is no session any more. Recognise it so the run can
+# skip that member, reconnect, and carry on.
+_mvs_connection_lost() { # _mvs_connection_lost <reason>
+  printf '%s' "${1:-}" | grep -qiE '10054|forcibly closed|connection reset|broken pipe|disconnected|not connected|socket'
+}
+
+# Drop the session and log on again (a dead s3270 cannot be talked to).
+mvs_session_restart() {
+  _vlog "restarting the session"
+  [ "$_mvs_attached" = 1 ] && _mvs_connected=0
+  x3270if Quit >/dev/null 2>&1 || true
+  [ -n "$_mvs_pid" ] && { sleep 0.1; kill "$_mvs_pid" 2>/dev/null; }
+  _mvs_started=0; _mvs_logged_on=0
+  export -n X3270PORT 2>/dev/null || true
+  unset X3270PORT 2>/dev/null || true
+  mvs_login
+}
+
 # ---------------------------------------------------------------- logon/logoff
 # Panels that mean "stop now": pressing Enter on these just burns logon attempts,
 # and TSO counts them - enough of them and the userid is locked with

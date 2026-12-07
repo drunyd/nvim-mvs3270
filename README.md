@@ -908,6 +908,24 @@ leave a panel behind, and `LOGOFF` typed into a panel is silently ignored. If th
 cannot be confirmed you get a `✗ fail` line in `:MvsTasks` and a warning notification, because a
 userid left logged on matters.
 
+### A member that takes the session down
+
+If a member makes the host drop the connection mid-transfer (`tls: recv: error 10054 …
+forcibly closed`, `disconnected`), s3270 is gone and every later transfer fails with a bare
+`error`. The export handles it: it records
+
+```
+✗ fail   DS(MEMBER): the host dropped the connection while sending it - skipped
+note     reconnecting after the connection was dropped
+```
+
+reconnects, and carries on with the remaining members. Three such drops stop the run. To stop
+trying that member at all:
+
+```sh
+mvs forget 'DS(MEMBER)'
+```
+
 ### When transfers start failing one after another
 
 A run stops by itself after three consecutive transfer failures

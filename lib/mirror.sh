@@ -22,6 +22,12 @@ fi
 if ! command -v _cancel_requested >/dev/null 2>&1; then
   _cancel_requested() { [ -n "${MVS_CANCEL_FILE:-}" ] && [ -e "$MVS_CANCEL_FILE" ]; }
 fi
+# A transfer can take the whole connection down (the host drops the TLS session mid-transfer);
+# then every later Transfer fails with a bare "error" because there is no session any more.
+_mvs_connection_lost() { # _mvs_connection_lost <reason>
+  printf '%s' "${1:-}" | grep -qiE '10054|forcibly closed|connection reset|broken pipe|disconnected|not connected|socket'
+}
+command -v mvs_session_restart >/dev/null 2>&1 || mvs_session_restart() { return 1; }
 
 MVS_MIRROR=${MVS_MIRROR:-mvs}                 # mirror root, relative to the cwd
 MVS_MANIFEST=""                               # resolved by mirror_init
@@ -602,7 +608,7 @@ cmd_export() {
   fi
 
   MVS_MAX_XFER_FAILS=${MVS_MAX_XFER_FAILS:-3}
-  local got=0 skipped=0 failed=0 same=0 consec=0 n attrs recfm lrecl blk dsorg vol kind members m id local tmp sha
+  local got=0 skipped=0 failed=0 same=0 consec=0 drops=0 n attrs recfm lrecl blk dsorg vol kind members m id local tmp sha
   local rc=0
   local total_n; total_n=$(printf '%s\n' "$names" | grep -c . || true)
   local done_n=0
@@ -667,6 +673,21 @@ cmd_export() {
         if ! xfer_get "$n($m)" "$tmp"; then
           rm -f "$tmp"
           local why="${MVS_LAST_ERROR:-transfer failed}"
+          if _mvs_connection_lost "$why"; then
+            # the host dropped the session: that member cannot be fetched, but the rest can
+            _progress fail "$id: the host dropped the connection while sending it - skipped"
+            printf '%s\t%s\n' "$id" "the host dropped the connection while sending this member" >> "$MIRROR_TMP/skipped.tsv"
+            failed=$((failed+1)); rc=7; consec=0; drops=$((drops+1))
+            _log "connection dropped while fetching $id ($why); reconnecting"
+            _progress note "reconnecting after the connection was dropped"
+            if ! mvs_session_restart; then
+              _progress fail "stopping: could not reconnect"
+              _log "reconnect failed after $id"
+              break
+            fi
+            [ "$drops" -ge 3 ] && { _progress fail "stopping: the connection was dropped 3 times"; break; }
+            continue
+          fi
           _progress fail "$id: $why"
           printf '%s\t%s\n' "$id" "transfer failed: $(printf '%s' "$why" | tr '\r\n' '  ' | cut -c1-120)" >> "$MIRROR_TMP/skipped.tsv"
           failed=$((failed+1)); consec=$((consec+1)); rc=7; _log "failed $id ($why)"
@@ -709,6 +730,13 @@ cmd_export() {
       if ! xfer_get "$n" "$tmp"; then
         rm -f "$tmp"
         local why="${MVS_LAST_ERROR:-transfer failed}"
+        if _mvs_connection_lost "$why"; then
+          _progress fail "$id: the host dropped the connection while sending it - skipped"
+          printf '%s\t%s\n' "$id" "the host dropped the connection while sending this dataset" >> "$MIRROR_TMP/skipped.tsv"
+          _log "connection dropped while fetching $id ($why); reconnecting"
+          if ! mvs_session_restart; then _progress fail "stopping: could not reconnect"; break; fi
+          failed=$((failed+1)); rc=7; continue
+        fi
         _progress fail "$id: $why"
         printf '%s\t%s\n' "$id" "transfer failed: $(printf '%s' "$why" | tr '\r\n' '  ' | cut -c1-120)" >> "$MIRROR_TMP/skipped.tsv"
         failed=$((failed+1)); rc=7; _log "failed $id ($why)"

@@ -101,6 +101,27 @@ function Write-Progress2([string]$ev, [string]$text) {
 }
 # Cancel: the client drops a file and the CLI stops between two items, never mid-transfer,
 # so the session is still logged off and nothing is half written.
+# A transfer can take the connection down: the host drops the TLS session mid-transfer
+# ("tls: recv: error 10054 ... forcibly closed", "disconnected") and then every later Transfer
+# fails with a bare "error" because there is no session any more.
+function Test-ConnectionLost([string]$reason) {
+    if (-not $reason) { return $false }
+    return ($reason -match '(?i)10054|forcibly closed|connection reset|broken pipe|disconnected|not connected|socket')
+}
+
+function Restart-Session-Safe {
+    Write-Progress2 'note' 'reconnecting after the connection was dropped'
+    try {
+        Stop-Session
+        Start-Session
+        if (-not $script:S.Attached) {
+            if (Test-LoginHaveScript) { [void](Invoke-LoginScript) }
+            else { [void](Start-Logon) }
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Test-CancelRequested {
     if (-not $script:S.CancelFile) { return $false }
     return (Test-Path $script:S.CancelFile)

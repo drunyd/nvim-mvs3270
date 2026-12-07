@@ -288,6 +288,28 @@ catch { Write-Output ('  (put failed: ' + $_.Exception.Message + ')') }
 Check 'put verifies a CRLF local file' ($null -ne $r2)
 Check 'host copy keeps the edit' (([IO.File]::ReadAllText((Join-Path $fake 'HERC01.PRACTICE.JCL/FIRST'))).Contains('EDITED ON WINDOWS'))
 
+# ------------------------------------------------- a member that takes the connection down
+# The host drops the TLS session mid-transfer; s3270 is dead, so every later Transfer would say
+# just "error". That member is skipped, the session is re-established, the rest still arrives.
+$dropDs = 'HERC01.DROP.JCL'
+New-Item -ItemType Directory -Path (Join-Path $fake $dropDs) -Force | Out-Null
+Set-Content -Path (Join-Path $fake ($dropDs + '.attrs')) -Value 'FB 80 800 PO'
+foreach ($mem in @('D1', 'D2', 'D3')) { Set-Content -Path (Join-Path $fake "$dropDs/$mem") -Value ('//' + $mem + ' JOB') }
+$script:restarts = 0
+function Restart-Session-Safe { $script:restarts++; return $true }
+function Transfer-Get([string]$spec, [string]$local) {
+    if ($spec -eq ($dropDs + '(D2)')) { throw 'tls: recv: error 10054 (an existing connection was forcibly closed by the remote host) disconnected' }
+    $p = Get-FakePath $spec
+    if (-not (Test-Path $p)) { throw "no such member: $spec" }
+    Copy-Item -Force $p $local
+}
+$script:S.NoExit = $true
+$out = (Invoke-Export $dropDs '' '' '' $true $false) -join "`n"
+$dropSkip = (Read-MirrorManifest).Skipped | Where-Object { $_.Id -eq ($dropDs + '/D2') } | Select-Object -First 1
+Check 'the dropped member is skipped' ($null -ne $dropSkip -and $dropSkip.Reason -match 'dropped the connection')
+Check 'the session was re-established' ($script:restarts -eq 1)
+Check 'the others still arrived' ((Test-Path (Join-Path $proj "mvs/$dropDs/D1")) -and (Test-Path (Join-Path $proj "mvs/$dropDs/D3")))
+
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Output ''
 Write-Output ("{0} passed, {1} failed" -f $script:count, $script:failed)

@@ -344,7 +344,7 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
         Ignored  = (Read-MirrorManifest).Ignored
     }
 
-    $got = 0; $same = 0; $skipped = 0; $failed = 0; $consec = 0; $stop = $false
+    $got = 0; $same = 0; $skipped = 0; $failed = 0; $consec = 0; $stop = $false; $drops = 0
     $maxFails = 3
     if ($env:MVS_MAX_XFER_FAILS -and [int]$env:MVS_MAX_XFER_FAILS -gt 0) { $maxFails = [int]$env:MVS_MAX_XFER_FAILS }
     $firstJson = $true
@@ -443,14 +443,29 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                     $consec = 0
                 } catch {
                     $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
-                    if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
-                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
-                    [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
-                    $failed++; $consec++
-                    if ($consec -ge $maxFails) {
-                        Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
-                        Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
-                        $stop = $true
+                    if (Test-ConnectionLost $why) {
+                        # that member cannot be fetched, but the rest can: reconnect and carry on
+                        Write-Progress2 'fail' ('{0}: the host dropped the connection while sending it - skipped' -f $id)
+                        [void]$state.Skipped.Add(@{ Id = $id; Reason = 'the host dropped the connection while sending this member' })
+                        $failed++; $consec = 0; $drops++
+                        Add-Log ('connection dropped while fetching {0} ({1}); reconnecting' -f $id, $why)
+                        if (-not (Restart-Session-Safe)) {
+                            Write-Progress2 'fail' 'stopping: could not reconnect'
+                            $stop = $true
+                        } elseif ($drops -ge 3) {
+                            Write-Progress2 'fail' 'stopping: the connection was dropped 3 times'
+                            $stop = $true
+                        }
+                    } else {
+                        if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
+                        Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
+                        [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
+                        $failed++; $consec++
+                        if ($consec -ge $maxFails) {
+                            Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
+                            Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
+                            $stop = $true
+                        }
                     }
                 } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
                 if ($stop) { break }
@@ -493,14 +508,21 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                 }
             } catch {
                 $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
-                if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
-                Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
-                [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
-                $failed++; $consec++
-                if ($consec -ge $maxFails) {
-                    Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
-                    Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
-                    $stop = $true
+                if (Test-ConnectionLost $why) {
+                    Write-Progress2 'fail' ('{0}: the host dropped the connection while sending it - skipped' -f $id)
+                    [void]$state.Skipped.Add(@{ Id = $id; Reason = 'the host dropped the connection while sending this dataset' })
+                    $failed++; $drops++
+                    if (-not (Restart-Session-Safe)) { Write-Progress2 'fail' 'stopping: could not reconnect'; $stop = $true }
+                } else {
+                    if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
+                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
+                    [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
+                    $failed++; $consec++
+                    if ($consec -ge $maxFails) {
+                        Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
+                        Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
+                        $stop = $true
+                    }
                 }
             } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
         }
@@ -554,6 +576,8 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
             (Get-MirrorRelativeRoot), $got, $same, $skipped, $failed)
         if ($failed -gt 0) { Write-Info "see 'mvs log' for details" }
     }
+    # tests run this in-process; the CLI exits
+    if ($script:S.NoExit) { return $(if ($failed -gt 0) { 7 } else { 0 }) }
     if ($failed -gt 0) { exit 7 }
 }
 
@@ -750,6 +774,8 @@ function Invoke-MirrorSync([string]$include, [string]$exclude, [bool]$force, [bo
         Write-Output ('pushed {0}, failed {1}, conflicts {2}' -f $pushed, $failed, $conflicts)
     }
     if ($conflicts -gt 0) { exit 6 }
+    # tests run this in-process; the CLI exits
+    if ($script:S.NoExit) { return $(if ($failed -gt 0) { 7 } else { 0 }) }
     if ($failed -gt 0) { exit 7 }
 }
 
