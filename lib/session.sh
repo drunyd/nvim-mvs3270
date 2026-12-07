@@ -941,7 +941,17 @@ xfer_get() { # xfer_get <DS(MEM)> <localfile>
   _progress get "$host"
   mvs_ready
   rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
-  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"
+  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)" || return 1
+  # do not hand a half-written file to the caller: wait until the size stops moving
+  local a b i=0
+  a=$(stat -c %s "$local" 2>/dev/null || echo 0)
+  while [ "$i" -lt 40 ]; do
+    sleep 0.025
+    b=$(stat -c %s "$local" 2>/dev/null || echo 0)
+    [ "$b" = "$a" ] && break
+    a="$b"; i=$((i+1))
+  done
+  return 0
 }
 
 xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]

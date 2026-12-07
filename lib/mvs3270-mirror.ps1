@@ -175,7 +175,7 @@ function Get-MirrorLocalPath([string]$kind, [string]$ds, [string]$member) {
 # and the two-phase verify then fails, which looks like a plugin bug.
 function Test-BinaryContent([string]$path) {
     if (-not (Test-Path $path)) { return $false }
-    $bytes = [IO.File]::ReadAllBytes($path)
+    $bytes = Read-AllBytes $path
     if ($bytes.Length -eq 0) { return $false }
     $bad = 0
     foreach ($b in $bytes) {

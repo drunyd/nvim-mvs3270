@@ -695,7 +695,7 @@ function Require-Password {
 }
 
 function Get-NormalizedText([string]$path) {
-    $bytes = [IO.File]::ReadAllBytes($path)
+    $bytes = Read-AllBytes $path
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # latin1: byte-preserving
     return ($text -replace "`r`n", "`n" -replace "`r", "`n")
 }
@@ -897,6 +897,33 @@ function Format-TransferOption([string]$name, [string]$value) {
     return ('{0}={1}' -f $name, $value)
 }
 
+# Windows: s3270 keeps the file it just wrote open for a moment, so an immediate read fails with
+# "the process cannot access the file". Wait until it is closed, then read with a retry.
+function Wait-FileReady([string]$path, [int]$timeoutMs = 3000) {
+    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
+    while ($true) {
+        try {
+            $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            $fs.Close(); $fs.Dispose()
+            return $true
+        } catch {
+            if ((Get-Date) -gt $deadline) { return $false }
+            Start-Sleep -Milliseconds 25
+        }
+    }
+}
+
+function Read-AllBytes([string]$path, [int]$timeoutMs = 5000) {
+    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
+    while ($true) {
+        try { return [IO.File]::ReadAllBytes($path) }
+        catch {
+            if ((Get-Date) -gt $deadline) { throw }
+            Start-Sleep -Milliseconds 40
+        }
+    }
+}
+
 function Transfer-Get([string]$spec, [string]$localFile) {
     Write-Progress2 'get' $spec
     Enter-Ready
@@ -905,6 +932,10 @@ function Transfer-Get([string]$spec, [string]$localFile) {
     $action = 'Transfer(Direction=receive,{0},LocalFile={1},Mode=ascii,Cr=remove,Exist=replace)' -f $arg, $localFile
     [void](Invoke-Action $action)
     if ($script:S.LastError) { throw ("transfer failed: {0}" -f $script:S.LastError) }
+    # the emulator may still be flushing; do not hand a half-written or locked file to the caller
+    if (-not (Wait-FileReady $localFile)) {
+        throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
+    }
 }
 
 function Transfer-Put([string]$spec, [string]$localFile) {
@@ -914,6 +945,10 @@ function Transfer-Put([string]$spec, [string]$localFile) {
     $action = 'Transfer(Direction=send,{0},LocalFile={1},Mode=ascii,Cr=remove,Exist=replace)' -f $arg, $localFile
     [void](Invoke-Action $action)
     if ($script:S.LastError) { throw ("transfer failed: {0}" -f $script:S.LastError) }
+    # the emulator may still be flushing; do not hand a half-written or locked file to the caller
+    if (-not (Wait-FileReady $localFile)) {
+        throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
+    }
 }
 
 function Get-RemoteHash([string]$spec) {
@@ -929,7 +964,7 @@ function Get-RemoteHash([string]$spec) {
 # Windows can hand us CRLF and an editor can write it back, so hashing raw bytes made a
 # perfectly good two-phase write fail its own verify ("uploaded copy does not match").
 function Get-LocalHash([string]$path) {
-    $bytes = [IO.File]::ReadAllBytes($path)
+    $bytes = Read-AllBytes $path
     $hasCr = $false
     foreach ($b in $bytes) { if ($b -eq 13) { $hasCr = $true; break } }
     if ($hasCr) {
@@ -986,7 +1021,7 @@ function Submit-Deck([string]$deckFile) {
     $client = New-Object System.Net.Sockets.TcpClient
     $client.Connect($script:S.Host, 3505)
     $stream = $client.GetStream()
-    $bytes = [IO.File]::ReadAllBytes($deckFile)
+    $bytes = Read-AllBytes $deckFile
     $stream.Write($bytes, 0, $bytes.Length)
     $eof = [Text.Encoding]::ASCII.GetBytes("/*EOF`n")
     $stream.Write($eof, 0, $eof.Length)

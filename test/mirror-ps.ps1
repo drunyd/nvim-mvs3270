@@ -26,6 +26,20 @@ function Check([string]$label, [bool]$ok) {
 }
 $script:count = 0; $script:failed = 0
 
+# ------------------------------------------------------- a file the emulator still holds
+# On Windows s3270 keeps the just-written file open for a moment; reading it straight away used
+# to fail with "the process cannot access the file" and the member was reported as failed.
+$locked = Join-Path $work 'held.txt'
+[IO.File]::WriteAllText($locked, "hello`n")
+$hold = [IO.File]::Open($locked, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+Check 'a held file is not ready' (-not (Wait-FileReady $locked -timeoutMs 120))
+$threw = $false
+try { [void](Read-AllBytes $locked -timeoutMs 120) } catch { $threw = $true }
+Check 'reading a held file gives up cleanly' $threw
+$hold.Close(); $hold.Dispose()
+Check 'a released file is ready' (Wait-FileReady $locked -timeoutMs 1000)
+Check 'and reads back' (([Text.Encoding]::UTF8.GetString((Read-AllBytes $locked))) -eq "hello`n")
+
 # ---------------------------------------------------------------- fake host
 function Get-FakePath([string]$spec) {
     $mem = ''
