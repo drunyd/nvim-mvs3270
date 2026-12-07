@@ -908,6 +908,14 @@ leave a panel behind, and `LOGOFF` typed into a panel is silently ignored. If th
 cannot be confirmed you get a `✗ fail` line in `:MvsTasks` and a warning notification, because a
 userid left logged on matters.
 
+### When transfers start failing one after another
+
+A run stops by itself after three consecutive transfer failures
+(`MVS_MAX_XFER_FAILS`, default 3) — a session in that state fails everything, and grinding
+through 200 members only buries the first real error. The manifest is left intact: members that
+were already exported keep their hash, so `status` stays truthful and the next export only tries
+what is actually missing.
+
 ### When a transfer fails and the screen says nothing
 
 ```

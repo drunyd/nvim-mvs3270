@@ -97,6 +97,9 @@ _plane() { # "DS(MEM)" or "DS" -> path
   else printf '%s/%s' "$FAKE" "$ds"; fi
 }
 xfer_get() {
+  if [ -f "$WORK/fail.txt" ] && grep -qxF -- "$1" "$WORK/fail.txt"; then
+    MVS_LAST_ERROR="simulated transfer error"; return 5
+  fi
   case "$1" in *FAILME*) MVS_LAST_ERROR="simulated transfer error"; return 5 ;; esac
   local p; p=$(_plane "$1"); [ -f "$p" ] || { MVS_LAST_ERROR="no such member: $1"; return 5; }; cp "$p" "$2"
 }
@@ -310,6 +313,37 @@ check "the export reports a partial run"   '[ "$rc" = 7 ]'
 check "the good member still arrived"      'grep -q "OK JOB" mvs/HERC01.GOOD.JCL/OKMEM'
 check "the failed one is in skipped"       'grep -q "HERC01.GOOD.JCL/FAILME" mvs/.mvs-mirror.json'
 check "a #fail event carries the reason"   'grep -q "#fail HERC01.GOOD.JCL/FAILME: simulated transfer error" "$WORK/out_fail.txt"'
+
+echo "== a transfer that fails later does not forget a copy we already have"
+mkdir -p "$FAKE/HERC01.KEEP.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.KEEP.JCL.attrs"
+printf '//K JOB\n' > "$FAKE/HERC01.KEEP.JCL/KEEPME"
+( cmd_export 'HERC01.KEEP.JCL' --force ) >/dev/null 2>&1
+sha_before=$(grep -o 'KEEPME"[^}]*sha256": "[0-9a-f]*' mvs/.mvs-mirror.json | grep -o '[0-9a-f]\{64\}')
+check "the member is in the manifest"           '[ -n "$sha_before" ]'
+# now the host refuses it
+printf '%s\n' 'HERC01.KEEP.JCL(KEEPME)' > "$WORK/fail.txt"
+( MVS_PROGRESS=1 cmd_export 'HERC01.KEEP.JCL' --force ) > "$WORK/out_keep.txt" 2>&1; rc=$?
+rm -f "$WORK/fail.txt"
+check "the run still reports a problem"         '[ "$rc" = 7 ]'
+check "the skipped list does not name it"       '! sed -n "/\"skipped\": \[/,/^  \]/p" mvs/.mvs-mirror.json | grep -q KEEPME'
+check "its hash is still there"                 'grep -q "$sha_before" mvs/.mvs-mirror.json'
+check "status calls it unchanged"               'JSON=1 cmd_status 2>/dev/null | grep -q "\"modified\":0"'
+check "and it says why"                         'grep -q "keeping the copy we already have" "$WORK/out_keep.txt"'
+
+echo "== a session that has gone bad stops the run instead of grinding"
+mkdir -p "$FAKE/HERC01.BAD.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.BAD.JCL.attrs"
+for i in 1 2 3 4 5 6; do printf '//M%s JOB\n' "$i" > "$FAKE/HERC01.BAD.JCL/M$i"; done
+: > mvs/BADMARK
+( cd "$FAKE/HERC01.BAD.JCL" && ls ) >/dev/null
+printf '%s\n' 'HERC01.BAD.JCL(M1)' 'HERC01.BAD.JCL(M2)' 'HERC01.BAD.JCL(M3)' \
+  'HERC01.BAD.JCL(M4)' 'HERC01.BAD.JCL(M5)' 'HERC01.BAD.JCL(M6)' > "$WORK/fail.txt"
+( MVS_PROGRESS=1 MVS_MAX_XFER_FAILS=3 cmd_export 'HERC01.BAD.JCL' --force ) > "$WORK/out_bad.txt" 2>&1; rc=$?
+rm -f "$WORK/fail.txt"
+check "it gives up with 7"                  '[ "$rc" = 7 ]'
+check "after three, not six"                '[ "$(grep -c "#fail HERC01.BAD.JCL/M[0-9]:" "$WORK/out_bad.txt")" = 3 ]'
+check "and says the session looks stuck"    'grep -q "transfers failed in a row" "$WORK/out_bad.txt"'
 
 echo "== an empty member is not a failure"
 mkdir -p "$FAKE/HERC01.EMPTY.JCL"

@@ -601,7 +601,8 @@ cmd_export() {
     exit 0
   fi
 
-  local got=0 skipped=0 failed=0 same=0 n attrs recfm lrecl blk dsorg vol kind members m id local tmp sha
+  MVS_MAX_XFER_FAILS=${MVS_MAX_XFER_FAILS:-3}
+  local got=0 skipped=0 failed=0 same=0 consec=0 n attrs recfm lrecl blk dsorg vol kind members m id local tmp sha
   local rc=0
   local total_n; total_n=$(printf '%s\n' "$names" | grep -c . || true)
   local done_n=0
@@ -668,9 +669,15 @@ cmd_export() {
           local why="${MVS_LAST_ERROR:-transfer failed}"
           _progress fail "$id: $why"
           printf '%s\t%s\n' "$id" "transfer failed: $(printf '%s' "$why" | tr '\r\n' '  ' | cut -c1-120)" >> "$MIRROR_TMP/skipped.tsv"
-          failed=$((failed+1)); rc=7; _log "failed $id ($why)"
+          failed=$((failed+1)); consec=$((consec+1)); rc=7; _log "failed $id ($why)"
+          if [ "$consec" -ge "$MVS_MAX_XFER_FAILS" ]; then
+            _progress fail "stopping: $consec transfers failed in a row - the session looks stuck"
+            _log "stopping after $consec consecutive transfer failures"
+            break
+          fi
           continue
         fi
+        consec=0
         if [ ! -s "$tmp" ]; then
           _log "note: $id is empty on the host"
         fi
@@ -731,10 +738,10 @@ cmd_export() {
     fi
   done <<<"$names"
 
-  # with a selection, only the visited datasets are rewritten - keep the rest
-  if [ -n "$include" ] || [ -n "$exclude" ]; then
-    _export_merge_partial
-  fi
+  # Nothing this run did not visit may vanish from the manifest, and a failed transfer must not
+  # throw away the record of a copy we already have (that made `status` call good files failed,
+  # and made the next export download everything again).
+  _export_merge
   mirror_manifest_write
   _sel_free; _mf_cleanup_tmp
 
@@ -797,13 +804,37 @@ cmd_put() {
 # A partial export (--select/--exclude) must not rewrite the manifest with only what it
 # visited: everything else keeps its records. Without this, picking one member made the
 # other mirrored files look untracked (and therefore "new" to upload).
-_export_merge_partial() {
-  # Keep every previous record this run did not touch, matched by id: an unselected member
+_export_merge() {
+  # 1. rescue: a transfer that failed for a member we already have is not a reason to forget it
+  local got_ids="$MIRROR_TMP/got-ids.tsv" id reason prev_path
+  awk -F'\t' '{ print $1 }' "$MIRROR_TMP/files.tsv" | sort -u > "$got_ids"
+  if [ -s "$MIRROR_TMP/skipped.tsv" ]; then
+    local keep_ids="$MIRROR_TMP/keep-ids.tsv" rescued=0
+    : > "$keep_ids"
+    while IFS=$'\t' read -r id reason; do
+      [ -n "$id" ] || continue
+      case "$reason" in 'transfer failed'*) ;; *) continue ;; esac
+      grep -qxF -- "$id" "$got_ids" && continue
+      prev_path=$(mirror_lookup "$id" | { IFS=$'\t' read -r _id ds mem kind sha bytes ts; mirror_local_path "$kind" "$ds" "$mem"; })
+      [ -n "$prev_path" ] && [ -f "$prev_path" ] || continue
+      mirror_lookup "$id" >> "$MIRROR_TMP/files.tsv"
+      printf '%s\n' "$id" >> "$keep_ids"
+      _progress note "$id: keeping the copy we already have (the transfer failed)"
+      rescued=$((rescued+1))
+    done < "$MIRROR_TMP/skipped.tsv"
+    if [ "$rescued" -gt 0 ]; then
+      grep -vF -f "$keep_ids" "$MIRROR_TMP/skipped.tsv" > "$MIRROR_TMP/skipped.new" || :
+      mv "$MIRROR_TMP/skipped.new" "$MIRROR_TMP/skipped.tsv"
+      failed=$((failed > rescued ? failed - rescued : 0))
+    fi
+  fi
+
+  # 2. keep every previous record this run did not touch, matched by id: an unselected member
   # of a visited dataset must survive, and so must the datasets that were not visited at all.
   local new_ids="$MIRROR_TMP/new-ids.tsv"
   { awk -F'\t' '{ print $1 }' "$MIRROR_TMP/files.tsv"
     awk -F'\t' '{ print $1 }' "$MIRROR_TMP/skipped.tsv"; } | sort -u > "$new_ids"
-  local n k r l b v id ds mem kind sha bytes ts
+  local n k r l b v ds mem kind sha bytes ts
   mirror_datasets | while IFS=$'\t' read -r n k r l b v; do
     [ -n "$n" ] || continue
     cut -f1 "$MIRROR_TMP/datasets.tsv" | grep -qxF -- "$n" && continue

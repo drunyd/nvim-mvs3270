@@ -344,12 +344,15 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
         Ignored  = (Read-MirrorManifest).Ignored
     }
 
-    $got = 0; $same = 0; $skipped = 0; $failed = 0
+    $got = 0; $same = 0; $skipped = 0; $failed = 0; $consec = 0; $stop = $false
+    $maxFails = 3
+    if ($env:MVS_MAX_XFER_FAILS -and [int]$env:MVS_MAX_XFER_FAILS -gt 0) { $maxFails = [int]$env:MVS_MAX_XFER_FAILS }
     $firstJson = $true
     if ($listOnly -and $script:Json) { Write-StdoutRaw ('{{"mask":"{0}","datasets":[' -f $mask) }
 
     $total = $names.Count; $doneN = 0
     foreach ($n in $names) {
+        if ($stop) { break }
         $doneN++
         Write-Progress2 'dataset' ('{0}/{1} {2}' -f $doneN, $total, $n)
         if (Test-CancelRequested) {
@@ -421,11 +424,7 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                 $local = Get-MirrorLocalPath 'MEM' $n $mem
                 $tmp = New-TempPath
                 try {
-                    try { Transfer-Get ('{0}({1})' -f $n, $mem) $tmp }
-                    catch {
-                        Write-Progress2 'fail' ('{0}/{1}: {2}' -f $n, $mem, $_.Exception.Message)
-                        throw
-                    }
+                    Transfer-Get ('{0}({1})' -f $n, $mem) $tmp
                     if (Test-BinaryContent $tmp) {
                         [void]$state.Skipped.Add(@{ Id = $id; Reason = 'binary content (not a text member)' })
                         $skipped++; Write-Verbose2 ("skip {0}: binary content" -f $id)
@@ -441,14 +440,22 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                     }
                     [void]$state.Files.Add(@{ Id = $id; Ds = $n; Member = $mem; Kind = 'MEM'
                                               Sha = $sha; Bytes = (Get-Item $local).Length; SyncedAt = '' })
+                    $consec = 0
                 } catch {
                     $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
                     if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
                     Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
                     [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
-                    $failed++
+                    $failed++; $consec++
+                    if ($consec -ge $maxFails) {
+                        Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
+                        Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
+                        $stop = $true
+                    }
                 } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
+                if ($stop) { break }
             }
+            if ($stop) { break }
         } else {
             $id = $n
             $local = Get-MirrorLocalPath 'PS' $n ''
@@ -456,9 +463,16 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
             try {
                 try { Transfer-Get $n $tmp }
                 catch {
-                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $_.Exception.Message)
-                    [void]$state.Skipped.Add(@{ Id = $id; Reason = 'transfer failed' })
-                    $failed++
+                    $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
+                    if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
+                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
+                    [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
+                    $failed++; $consec++
+                    if ($consec -ge $maxFails) {
+                        Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
+                        Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
+                        break
+                    }
                     continue
                 }
                 if (Test-BinaryContent $tmp) {
@@ -475,10 +489,19 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                     }
                     [void]$state.Files.Add(@{ Id = $id; Ds = $n; Member = ''; Kind = 'PS'
                                               Sha = $sha; Bytes = (Get-Item $local).Length; SyncedAt = '' })
+                    $consec = 0
                 }
             } catch {
-                [void]$state.Skipped.Add(@{ Id = $id; Reason = 'transfer failed' })
-                $failed++
+                $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
+                if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
+                Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
+                [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
+                $failed++; $consec++
+                if ($consec -ge $maxFails) {
+                    Write-Progress2 'fail' ('stopping: {0} transfers failed in a row - the session looks stuck' -f $consec)
+                    Add-Log ('stopping after {0} consecutive transfer failures' -f $consec)
+                    $stop = $true
+                }
             } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
         }
     }
@@ -488,18 +511,37 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
         return
     }
 
-    # a partial export must not rewrite the manifest with only what it visited
-    if ($include -or $exclude) {
-        # keep every record this run did not touch, matched by id
-        $prev = Read-MirrorManifest
-        $visitedDs = @{}; $touched = @{}
-        foreach ($d in $state.Datasets) { $visitedDs[$d.Name] = $true }
-        foreach ($f in $state.Files) { $touched[$f.Id] = $true }
-        foreach ($sk in $state.Skipped) { $touched[$sk.Id] = $true }
-        foreach ($d in $prev.Datasets) { if (-not $visitedDs.ContainsKey($d.Name)) { [void]$state.Datasets.Add($d) } }
-        foreach ($f in $prev.Files) { if (-not $touched.ContainsKey($f.Id)) { [void]$state.Files.Add($f) } }
-        foreach ($sk in $prev.Skipped) { if (-not $touched.ContainsKey($sk.Id)) { [void]$state.Skipped.Add($sk) } }
+    # Nothing this run did not visit may vanish from the manifest, and a failed transfer must not
+    # throw away the record of a copy we already have (that made `status` call good files failed,
+    # and made the next export download everything again).
+    $prev = Read-MirrorManifest
+    $visitedDs = @{}; $gotIds = @{}
+    foreach ($d in $state.Datasets) { $visitedDs[$d.Name] = $true }
+    foreach ($f in $state.Files) { $gotIds[$f.Id] = $true }
+
+    # 1. rescue: a transfer that failed for a member we already have is not a reason to forget it
+    $rescued = 0
+    foreach ($sk in @($state.Skipped)) {
+        if (-not $sk.Reason.StartsWith('transfer failed')) { continue }
+        if ($gotIds.ContainsKey($sk.Id)) { continue }
+        $old = $prev.Files | Where-Object { $_.Id -eq $sk.Id } | Select-Object -First 1
+        if (-not $old) { continue }
+        $local = Get-MirrorLocalPath $old.Kind $old.Ds $old.Member
+        if (-not (Test-Path $local)) { continue }
+        [void]$state.Files.Add($old)
+        [void]$state.Skipped.Remove($sk)
+        Write-Progress2 'note' ('{0}: keeping the copy we already have (the transfer failed)' -f $sk.Id)
+        $rescued++
     }
+    if ($rescued -gt 0) { $failed = [Math]::Max(0, $failed - $rescued) }
+
+    # 2. keep every previous record this run did not touch, matched by id
+    $touched = @{}
+    foreach ($f in $state.Files) { $touched[$f.Id] = $true }
+    foreach ($sk in $state.Skipped) { $touched[$sk.Id] = $true }
+    foreach ($d in $prev.Datasets) { if (-not $visitedDs.ContainsKey($d.Name)) { [void]$state.Datasets.Add($d) } }
+    foreach ($f in $prev.Files) { if (-not $touched.ContainsKey($f.Id)) { [void]$state.Files.Add($f) } }
+    foreach ($sk in $prev.Skipped) { if (-not $touched.ContainsKey($sk.Id)) { [void]$state.Skipped.Add($sk) } }
 
     Write-MirrorManifest $state
 
