@@ -936,12 +936,41 @@ mvs_tso_ok() {
   return 0
 }
 
+_xfer_detail() { # one line: what the screen and the emulator log say right now
+  local screen emul
+  screen=$(scrn 2>/dev/null | grep -v '^[[:space:]]*$' | grep -vE '^(READY|==>|Command ===>|Option ===>|\$)[[:space:]]*$' | tail -3 | tr '\n' '/' | tr -s ' ')
+  emul=$(grep -v '^[[:space:]]*$' "$MVS_CACHE/emulator-$_mvs_port.log" 2>/dev/null | tail -2 | tr '\n' '/' | tr -s ' ')
+  local out=""
+  [ -n "$screen" ] && out="screen: ${screen%/}"
+  [ -n "$emul" ] && out="${out:+$out; }emulator: ${emul%/}"
+  printf '%s' "${out:0:300}"
+}
+
 xfer_get() { # xfer_get <DS(MEM)> <localfile>
   local host="$1" local="$2"
   _progress get "$host"
   mvs_ready
-  rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
-  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)" || return 1
+  local attempt=0 ok=
+  while :; do
+    rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
+    if act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"; then
+      ok=1; break
+    fi
+    attempt=$((attempt+1))
+    [ "$attempt" -ge 2 ] && break
+    # a failed transfer can leave a panel behind, and then every later transfer says just
+    # "error": get back to the command prompt and try once more
+    _progress note "retrying $host after a failed transfer"
+    _log "transfer of $host failed (${MVS_LAST_ERROR:-error}); escaping and retrying"
+    MVS_LAST_ERROR=""
+    _escape_to_prompt >/dev/null 2>&1 || mvs_ready
+  done
+  if [ -z "$ok" ]; then
+    local why; why=$(_xfer_detail)
+    MVS_LAST_ERROR="${MVS_LAST_ERROR:-Transfer failed}${why:+ - $why}"
+    _log "transfer of $host failed: ${MVS_LAST_ERROR}"
+    return 1
+  fi
   # do not hand a half-written file to the caller: wait until the size stops moving
   local a b i=0
   a=$(stat -c %s "$local" 2>/dev/null || echo 0)

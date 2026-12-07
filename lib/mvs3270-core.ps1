@@ -171,7 +171,7 @@ function Invoke-Action([string]$action) {
     try {
         $client.Connect('127.0.0.1', $script:S.ScriptPort)
         $stream = $client.GetStream()
-        $stream.ReadTimeout = 60000
+        $stream.ReadTimeout = 300000   # a large member on a slow link
         $bytes = [Text.Encoding]::UTF8.GetBytes($action + "`n")
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
@@ -184,6 +184,7 @@ function Invoke-Action([string]$action) {
             $text = $sb.ToString()
             if ($text -match '(?m)^ok\r?$' -or $text -match '(?m)^error') { break }
         }
+        $script:S.LastRaw = $sb.ToString()
         $data = @()
         foreach ($l in ($sb.ToString() -split "`r?`n")) {
             if ($l.StartsWith('data: ')) { $data += $l.Substring(6) }
@@ -924,6 +925,26 @@ function Read-AllBytes([string]$path, [int]$timeoutMs = 5000) {
     }
 }
 
+# When a transfer fails x3270 says just "error"; the reason is on the screen and in its log.
+function Get-XferDetail {
+    $bits = @()
+    try {
+        $screen = @((Get-Screen) -split "`n" | Where-Object { $_.Trim() -ne '' -and
+            $_ -notmatch '^\s*(READY|==>|Command ===>|Option ===>|\$)\s*$' })
+        if ($screen.Count) { $bits += ('screen: ' + (($screen | Select-Object -Last 3) -join ' / ').Trim()) }
+    } catch { }
+    try {
+        $errLog = Join-Path $script:S.CacheDir ("emulator-{0}.err" -f $script:S.ScriptPort)
+        if (Test-Path $errLog) {
+            $emul = @(Get-Content $errLog | Where-Object { $_.Trim() -ne '' })
+            if ($emul.Count) { $bits += ('emulator: ' + (($emul | Select-Object -Last 2) -join ' / ').Trim()) }
+        }
+    } catch { }
+    $line = ($bits -join '; ')
+    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    return $line
+}
+
 function Transfer-Get([string]$spec, [string]$localFile) {
     Write-Progress2 'get' $spec
     Enter-Ready
@@ -931,7 +952,22 @@ function Transfer-Get([string]$spec, [string]$localFile) {
     $arg = Format-TransferOption 'HostFile' ("'{0}'" -f $spec)
     $action = 'Transfer(Direction=receive,{0},LocalFile={1},Mode=ascii,Cr=remove,Exist=replace)' -f $arg, $localFile
     [void](Invoke-Action $action)
-    if ($script:S.LastError) { throw ("transfer failed: {0}" -f $script:S.LastError) }
+    if ($script:S.LastError) {
+        # a failed transfer can leave a panel behind, and then every later transfer says just
+        # "error": get back to the command prompt and try once more
+        Write-Progress2 'note' ('retrying {0} after a failed transfer' -f $spec)
+        Add-Log ('transfer of {0} failed ({1}); escaping and retrying' -f $spec, $script:S.LastError)
+        $first = $script:S.LastError
+        Enter-Ready
+        if (Test-Path $localFile) { Remove-Item -Force $localFile -ErrorAction SilentlyContinue }
+        [void](Invoke-Action $action)
+        if ($script:S.LastError) {
+            $detail = Get-XferDetail
+            $msg = 'transfer failed: {0}{1}' -f $first, $(if ($detail) { ' - ' + $detail } else { '' })
+            Add-Log ('transfer of {0} failed: {1}' -f $spec, $msg)
+            throw $msg
+        }
+    }
     # the emulator may still be flushing; do not hand a half-written or locked file to the caller
     if (-not (Wait-FileReady $localFile)) {
         throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
@@ -944,7 +980,22 @@ function Transfer-Put([string]$spec, [string]$localFile) {
     $arg = Format-TransferOption 'HostFile' ("'{0}'" -f $spec)
     $action = 'Transfer(Direction=send,{0},LocalFile={1},Mode=ascii,Cr=remove,Exist=replace)' -f $arg, $localFile
     [void](Invoke-Action $action)
-    if ($script:S.LastError) { throw ("transfer failed: {0}" -f $script:S.LastError) }
+    if ($script:S.LastError) {
+        # a failed transfer can leave a panel behind, and then every later transfer says just
+        # "error": get back to the command prompt and try once more
+        Write-Progress2 'note' ('retrying {0} after a failed transfer' -f $spec)
+        Add-Log ('transfer of {0} failed ({1}); escaping and retrying' -f $spec, $script:S.LastError)
+        $first = $script:S.LastError
+        Enter-Ready
+        if (Test-Path $localFile) { Remove-Item -Force $localFile -ErrorAction SilentlyContinue }
+        [void](Invoke-Action $action)
+        if ($script:S.LastError) {
+            $detail = Get-XferDetail
+            $msg = 'transfer failed: {0}{1}' -f $first, $(if ($detail) { ' - ' + $detail } else { '' })
+            Add-Log ('transfer of {0} failed: {1}' -f $spec, $msg)
+            throw $msg
+        }
+    }
     # the emulator may still be flushing; do not hand a half-written or locked file to the caller
     if (-not (Wait-FileReady $localFile)) {
         throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
