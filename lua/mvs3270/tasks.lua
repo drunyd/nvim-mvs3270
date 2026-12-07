@@ -66,7 +66,13 @@ local function redraw()
   local lines = { header(), HINT, "" }
   vim.list_extend(lines, state.lines)
   vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local ok = pcall(vim.api.nvim_buf_set_lines, buf, 0, -1, false, lines)
+  if not ok then
+    -- last resort: sanitise everything again and try once more
+    local safe = {}
+    for i, l in ipairs(lines) do safe[i] = (one_line(l) ~= "" and one_line(l)) or l:gsub("\n", " ") end
+    pcall(vim.api.nvim_buf_set_lines, buf, 0, -1, false, safe)
+  end
   vim.bo[buf].modifiable = false
   if state.win and vim.api.nvim_win_is_valid(state.win) and state.follow then
     pcall(vim.api.nvim_win_set_cursor, state.win, { #lines, 0 })
@@ -154,6 +160,16 @@ end
 -- ------------------------------------------------------------------ events
 local function stamp() return os.date("%H:%M:%S") end
 
+--- Collapse anything to a single, printable line (messages from the CLI can carry newlines).
+local function one_line(text, limit)
+  if not text then return "" end
+  local t = tostring(text):gsub("[\r\n]+", " "):gsub("[ \t]+", " ")
+  t = t:gsub("^%s+", ""):gsub("%s+$", "")
+  if limit and #t > limit then t = t:sub(1, limit) .. "…" end
+  return t
+end
+M.one_line = one_line
+
 --- Append one progress line ("#get 1/3 DS(MEM)") or a warning (anything else).
 function M.append(line)
   if not line or line == "" then return end
@@ -167,7 +183,7 @@ function M.append(line)
         local shown = (rest ~= "" and (ev .. " " .. rest) or ev)
         state.stage = shown
         if ev == "fail" then
-          table.insert(state.lines, ("%s  ✗ %-6s %s"):format(stamp(), "fail", rest))
+          table.insert(state.lines, ("%s  ✗ %-6s %s"):format(stamp(), "fail", one_line(rest, 160)))
         else
           table.insert(state.lines, ("%s  %-8s %s"):format(stamp(), ev, rest))
         end
@@ -201,7 +217,7 @@ function M.start(label, opts)
   state.follow = true
   -- the log is a running commentary: a new command gets a separator, not a reset
   if opts.clear then state.lines = {} end
-  table.insert(state.lines, ("%s  ── %s"):format(stamp(), label or "working"))
+  table.insert(state.lines, ("%s  ── %s"):format(stamp(), one_line(label or "working", 120)))
   if opts.cancel ~= false then
     state.cancel_file = vim.fn.tempname()
     vim.fn.delete(state.cancel_file)
@@ -226,8 +242,9 @@ function M.finish(summary, ok)
   state.done_ok = (ok ~= false)
   state.cancel_file = nil
   stop_timer()
-  if summary then
-    table.insert(state.lines, ("%s  %s %s"):format(stamp(), ok == false and "✗" or "✓", summary))
+  if summary and summary ~= "" then
+    table.insert(state.lines, ("%s  %s %s"):format(stamp(), ok == false and "✗" or "✓",
+      one_line(summary, 200)))
   end
   state.stage = ""
   redraw()

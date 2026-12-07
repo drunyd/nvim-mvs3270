@@ -70,7 +70,7 @@ function M.run(args, opts, cb)
       summary = ("%s cancelled"):format(table.concat(args, " "))
     else
       summary = ("%s failed: %s"):format(table.concat(args, " "),
-        (err or ("exit " .. tostring(code))):gsub("\n.*", ""))
+        (err or ("exit " .. tostring(code))):match("^[^\n]*"))
     end
     tasks.finish(summary, ok or code == 130)
     auto = nil

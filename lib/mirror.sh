@@ -667,7 +667,7 @@ cmd_export() {
           rm -f "$tmp"
           local why="${MVS_LAST_ERROR:-transfer failed}"
           _progress fail "$id: $why"
-          printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
+          printf '%s\t%s\n' "$id" "transfer failed: $(printf '%s' "$why" | tr '\r\n' '  ' | cut -c1-120)" >> "$MIRROR_TMP/skipped.tsv"
           failed=$((failed+1)); rc=7; _log "failed $id ($why)"
           continue
         fi
@@ -703,7 +703,7 @@ cmd_export() {
         rm -f "$tmp"
         local why="${MVS_LAST_ERROR:-transfer failed}"
         _progress fail "$id: $why"
-        printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
+        printf '%s\t%s\n' "$id" "transfer failed: $(printf '%s' "$why" | tr '\r\n' '  ' | cut -c1-120)" >> "$MIRROR_TMP/skipped.tsv"
         failed=$((failed+1)); rc=7; _log "failed $id ($why)"
         continue
       fi

@@ -93,7 +93,10 @@ $script:S.Progress = ($env:MVS_PROGRESS -eq '1')
 $script:S.CancelFile = $env:MVS_CANCEL_FILE
 function Write-Progress2([string]$ev, [string]$text) {
     if (-not $script:S.Progress) { return }
-    [Console]::Error.WriteLine(('#{0} {1}' -f $ev, $text))
+    # one line per event: an emulator message can be multi-line
+    $t = ($text -replace "[\r\n]+", ' ' -replace "\s+", ' ').Trim()
+    if ($t.Length -gt 200) { $t = $t.Substring(0, 200) }
+    [Console]::Error.WriteLine(('#{0} {1}' -f $ev, $t))
     Add-Log ('#{0} {1}' -f $ev, $text)
 }
 # Cancel: the client drops a file and the CLI stops between two items, never mid-transfer,
@@ -557,6 +560,8 @@ function Stop-Logon {
             elseif (Wait-Pattern $loggedOffPat $screenWait) { $ok = $true }
         }
         if (-not $ok) {
+            Add-ScreenSnapshot
+            Write-Progress2 'fail' ('logoff {0} not confirmed - the userid may still be logged on' -f $script:S.User)
             if (Test-HttpConsole) {
                 Write-Info ("WARNING: {0} may still be logged on - check for a stranded session" -f $script:S.User)
             } else {

@@ -129,10 +129,13 @@ _log()  { [ "${MVS_QUIET:-0}" = 1 ] || printf '%s\n' "$*" >&2; }
 MVS_PROGRESS=${MVS_PROGRESS:-0}
 MVS_CANCEL_FILE=${MVS_CANCEL_FILE:-}
 
-_progress() { # _progress <event> <text...>
+_progress() { # _progress <event> <text...>; the client shows these one line each
   [ "$MVS_PROGRESS" = 1 ] || return 0
   local ev="$1"; shift
-  printf '#%s %s\n' "$ev" "$*" >&2
+  local text
+  text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed -e 's/[[:space:]]\{2,\}/ /g' -e 's/^ //' -e 's/ $//' -e 's/^\t*//')
+  text=${text:0:200}
+  printf '#%s %s\n' "$ev" "$text" >&2
   _log_add "#$ev $*"
   return 0
 }
@@ -827,8 +830,9 @@ mvs_logoff() {
 
   # Nothing confirmed: say it in the log the client shows, not only on stderr. A userid left
   # logged on is worth a warning the user actually sees.
+  _log_screen
   _progress fail "logoff $MVS_USER not confirmed - the userid may still be logged on"
-  mvs_diag "logoff of $MVS_USER could not be confirmed"
+  mvs_diag "logoff of $MVS_USER could not be confirmed (screen in $MVS_LOG)"
   if _http_available; then
     echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
   else

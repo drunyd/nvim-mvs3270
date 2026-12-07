@@ -442,8 +442,10 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                     [void]$state.Files.Add(@{ Id = $id; Ds = $n; Member = $mem; Kind = 'MEM'
                                               Sha = $sha; Bytes = (Get-Item $local).Length; SyncedAt = '' })
                 } catch {
-                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $_.Exception.Message)
-                    [void]$state.Skipped.Add(@{ Id = $id; Reason = 'transfer failed' })
+                    $why = ($_.Exception.Message -replace "[\r\n]+", ' ')
+                    if ($why.Length -gt 120) { $why = $why.Substring(0, 120) }
+                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $why)
+                    [void]$state.Skipped.Add(@{ Id = $id; Reason = ('transfer failed: ' + $why) })
                     $failed++
                 } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
             }
