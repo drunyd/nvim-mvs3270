@@ -166,7 +166,11 @@ function M.append(line)
         -- the verb matters: "HERC01" alone tells nobody anything
         local shown = (rest ~= "" and (ev .. " " .. rest) or ev)
         state.stage = shown
-        table.insert(state.lines, ("%s  %-8s %s"):format(stamp(), ev, rest))
+        if ev == "fail" then
+          table.insert(state.lines, ("%s  ✗ %-6s %s"):format(stamp(), "fail", rest))
+        else
+          table.insert(state.lines, ("%s  %-8s %s"):format(stamp(), ev, rest))
+        end
       else
         table.insert(state.lines, ("%s  ! %s"):format(stamp(), l))
       end

@@ -135,6 +135,8 @@ Keys:                                    *mvs3270-mirror-keys*
     login_profile       = ...      tk4 | tk5 | vtam_applid
     applid              = TSOX     ${APPLID} in a script
     login_timeout       = 10000    ms per wait: step
+    logoff_command      = LOGOFF   command sent to end the session
+    logged_off_pattern  = ...      what the terminal shows after LOGOFF
     logon_route         = ...      steps from password to a TSO prompt
     ready_pattern       = READY    what counts as the prompt
     logon_enter_limit   = 3        Enters with no change before giving up

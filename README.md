@@ -263,6 +263,10 @@ mirror_root         = mvs   # folder that holds the mirror
 mirror_autosave     = true  # :w on a mirrored file pushes it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
+
+# --- logoff (only if your system differs) -------------------------------
+# logged_off_pattern = Velliv|Computing Centre|==>   # what the terminal shows after LOGOFF
+# logoff_command     = LOGOFF                        # the command to send
 tasks_open          = true  # show the :MvsTasks split while anything runs
 tasks_height        = 8     # its height
 
@@ -894,6 +898,15 @@ P TSO      -> IKT010D  n USERS ACTIVE, REPLY 'SIC' OR 'FSTOP'
 R nn,SIC   -> sessions ended (may ask again: IKT012D — reply 'U')
 S TSO      -> IKT007I TCAS ACCEPTING LOGONS
 ```
+
+Logoff is checked against the *screen* too, so a system without a Hercules console still gets a
+verified logoff: set `logged_off_pattern` to what your terminal shows after LOGOFF (for a vendor
+VTAM host that is its first screen, e.g. `logged_off_pattern = Velliv|Computing Centre|==>`).
+Before sending the command the plugin now escapes whatever panel is on screen (PF3 out of menus,
+Clear for a REENTER prompt, Enter as a last resort) and retries once — a failed transfer used to
+leave a panel behind, and `LOGOFF` typed into a panel is silently ignored. If the logoff still
+cannot be confirmed you get a `✗ fail` line in `:MvsTasks` and a warning notification, because a
+userid left logged on matters.
 
 `recover` needs the HTTP console (`http = 8039` on TK5, `8038` on TK4-) and ends **all** TSO
 sessions on the system. It is a TSO restart, not a system restart: JES2, VTAM and running batch jobs

@@ -12,10 +12,19 @@
 # never uploaded until it is mapped.
 
 
-# Progress/cancel primitives live in lib/session.sh; keep these modules usable on their own
-# (the offline tests source them without a session).
-command -v _progress >/dev/null 2>&1 || _progress() { :; }
-command -v _cancel_requested >/dev/null 2>&1 || _cancel_requested() { return 1; }
+# Progress/cancel primitives live in lib/session.sh; when this module is used on its own
+# (the offline tests do), these fallbacks keep the same contract.
+if ! command -v _progress >/dev/null 2>&1; then
+  _progress() {
+    [ "${MVS_PROGRESS:-0}" = 1 ] || return 0
+    local ev="$1"; shift
+    printf '#%s %s\n' "$ev" "$*" >&2
+    return 0
+  }
+fi
+if ! command -v _cancel_requested >/dev/null 2>&1; then
+  _cancel_requested() { [ -n "${MVS_CANCEL_FILE:-}" ] && [ -e "$MVS_CANCEL_FILE" ]; }
+fi
 
 IMP_TMP=""
 IMP_HOLD=""

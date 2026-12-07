@@ -421,7 +421,11 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                 $local = Get-MirrorLocalPath 'MEM' $n $mem
                 $tmp = New-TempPath
                 try {
-                    Transfer-Get ('{0}({1})' -f $n, $mem) $tmp
+                    try { Transfer-Get ('{0}({1})' -f $n, $mem) $tmp }
+                    catch {
+                        Write-Progress2 'fail' ('{0}/{1}: {2}' -f $n, $mem, $_.Exception.Message)
+                        throw
+                    }
                     if (Test-BinaryContent $tmp) {
                         [void]$state.Skipped.Add(@{ Id = $id; Reason = 'binary content (not a text member)' })
                         $skipped++; Write-Verbose2 ("skip {0}: binary content" -f $id)
@@ -438,6 +442,7 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
                     [void]$state.Files.Add(@{ Id = $id; Ds = $n; Member = $mem; Kind = 'MEM'
                                               Sha = $sha; Bytes = (Get-Item $local).Length; SyncedAt = '' })
                 } catch {
+                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $_.Exception.Message)
                     [void]$state.Skipped.Add(@{ Id = $id; Reason = 'transfer failed' })
                     $failed++
                 } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
@@ -447,7 +452,13 @@ function Invoke-Export([string]$mask, [string]$include, [string]$exclude, [strin
             $local = Get-MirrorLocalPath 'PS' $n ''
             $tmp = New-TempPath
             try {
-                Transfer-Get $n $tmp
+                try { Transfer-Get $n $tmp }
+                catch {
+                    Write-Progress2 'fail' ('{0}: {1}' -f $id, $_.Exception.Message)
+                    [void]$state.Skipped.Add(@{ Id = $id; Reason = 'transfer failed' })
+                    $failed++
+                    continue
+                }
                 if (Test-BinaryContent $tmp) {
                     [void]$state.Skipped.Add(@{ Id = $id; Reason = 'binary content (not a text dataset)' })
                     $skipped++

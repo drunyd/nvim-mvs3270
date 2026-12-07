@@ -9,10 +9,19 @@
 #           written by us and parsed with fixed patterns - no jq dependency)
 
 
-# Progress/cancel primitives live in lib/session.sh; keep these modules usable on their own
-# (the offline tests source them without a session).
-command -v _progress >/dev/null 2>&1 || _progress() { :; }
-command -v _cancel_requested >/dev/null 2>&1 || _cancel_requested() { return 1; }
+# Progress/cancel primitives live in lib/session.sh; when this module is used on its own
+# (the offline tests do), these fallbacks keep the same contract.
+if ! command -v _progress >/dev/null 2>&1; then
+  _progress() {
+    [ "${MVS_PROGRESS:-0}" = 1 ] || return 0
+    local ev="$1"; shift
+    printf '#%s %s\n' "$ev" "$*" >&2
+    return 0
+  }
+fi
+if ! command -v _cancel_requested >/dev/null 2>&1; then
+  _cancel_requested() { [ -n "${MVS_CANCEL_FILE:-}" ] && [ -e "$MVS_CANCEL_FILE" ]; }
+fi
 
 MVS_MIRROR=${MVS_MIRROR:-mvs}                 # mirror root, relative to the cwd
 MVS_MANIFEST=""                               # resolved by mirror_init
@@ -652,11 +661,18 @@ cmd_export() {
         local="$MVS_MIRROR/$id"
         tmp=$(mktemp)
         _progress file "$((mdone + 1))/$mtotal $id"
-        if ! xfer_get "$n($m)" "$tmp" || [ ! -s "$tmp" ]; then
+        # An empty member is a legitimate member: s3270 tells us whether the transfer
+        # itself failed, so judge by that, not by the file size.
+        if ! xfer_get "$n($m)" "$tmp"; then
           rm -f "$tmp"
+          local why="${MVS_LAST_ERROR:-transfer failed}"
+          _progress fail "$id: $why"
           printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
-          failed=$((failed+1)); rc=7; _log "failed $id"
+          failed=$((failed+1)); rc=7; _log "failed $id ($why)"
           continue
+        fi
+        if [ ! -s "$tmp" ]; then
+          _log "note: $id is empty on the host"
         fi
         if _mirror_looks_binary "$tmp"; then
           rm -f "$tmp"
@@ -683,11 +699,16 @@ cmd_export() {
       _selected "$n" "" || { _log "skip $id (not selected)"; continue; }
       tmp=$(mktemp)
       _progress file "1/1 $id"
-      if ! xfer_get "$n" "$tmp" || [ ! -s "$tmp" ]; then
+      if ! xfer_get "$n" "$tmp"; then
         rm -f "$tmp"
+        local why="${MVS_LAST_ERROR:-transfer failed}"
+        _progress fail "$id: $why"
         printf '%s\t%s\n' "$id" "transfer failed" >> "$MIRROR_TMP/skipped.tsv"
-        failed=$((failed+1)); rc=7; _log "failed $id"
+        failed=$((failed+1)); rc=7; _log "failed $id ($why)"
         continue
+      fi
+      if [ ! -s "$tmp" ]; then
+        _log "note: $id is empty on the host"
       fi
       if _mirror_looks_binary "$tmp"; then
         rm -f "$tmp"

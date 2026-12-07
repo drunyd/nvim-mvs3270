@@ -96,7 +96,10 @@ _plane() { # "DS(MEM)" or "DS" -> path
     printf '%s/%s' "$FAKE/$ds" "$mem"
   else printf '%s/%s' "$FAKE" "$ds"; fi
 }
-xfer_get() { local p; p=$(_plane "$1"); [ -f "$p" ] || return 5; cp "$p" "$2"; }
+xfer_get() {
+  case "$1" in *FAILME*) MVS_LAST_ERROR="simulated transfer error"; return 5 ;; esac
+  local p; p=$(_plane "$1"); [ -f "$p" ] || { MVS_LAST_ERROR="no such member: $1"; return 5; }; cp "$p" "$2"
+}
 xfer_put() { local p; p=$(_plane "$1"); cp "$2" "$p"; }
 
 # noise and deps from the real CLI
@@ -296,6 +299,25 @@ check "copied member shows as new"          '( cmd_status 2>/dev/null | grep -q 
 ( cmd_sync ) > "$WORK/out_clone" 2>&1
 check "sync pushed the copied member"       'grep -q "pushed HERC01.CLONE.JCL/COPIED1" "$WORK/out_clone"'
 check "member exists on the host"           '[ -f "$FAKE/HERC01.CLONE.JCL/COPIED1" ]'
+
+echo "== a failed transfer is reported per item"
+mkdir -p "$FAKE/HERC01.GOOD.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.GOOD.JCL.attrs"
+printf '//OK JOB\n' > "$FAKE/HERC01.GOOD.JCL/OKMEM"
+printf '//BAD JOB\n' > "$FAKE/HERC01.GOOD.JCL/FAILME"
+( MVS_PROGRESS=1 cmd_export 'HERC01.GOOD.JCL' --force ) > "$WORK/out_fail.txt" 2>&1; rc=$?
+check "the export reports a partial run"   '[ "$rc" = 7 ]'
+check "the good member still arrived"      'grep -q "OK JOB" mvs/HERC01.GOOD.JCL/OKMEM'
+check "the failed one is in skipped"       'grep -q "HERC01.GOOD.JCL/FAILME" mvs/.mvs-mirror.json'
+check "a #fail event carries the reason"   'grep -q "#fail HERC01.GOOD.JCL/FAILME: simulated transfer error" "$WORK/out_fail.txt"'
+
+echo "== an empty member is not a failure"
+mkdir -p "$FAKE/HERC01.EMPTY.JCL"
+printf 'FB 80 800 PO\n' > "$FAKE/HERC01.EMPTY.JCL.attrs"
+: > "$FAKE/HERC01.EMPTY.JCL/BLANK"
+( cmd_export 'HERC01.EMPTY.JCL' --force ) > "$WORK/out_empty.txt" 2>&1; rc=$?
+check "an empty member exports fine"      '[ "$rc" = 0 ] && [ -f mvs/HERC01.EMPTY.JCL/BLANK ]'
+check "and is recorded in the manifest"   'grep -q "HERC01.EMPTY.JCL/BLANK" mvs/.mvs-mirror.json'
 
 echo "== a partial export keeps the rest of the manifest"
 # a dataset of its own, so the check does not depend on what earlier steps left behind

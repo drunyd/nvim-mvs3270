@@ -216,7 +216,11 @@ _unlock() { act 'Wait(30,Unlock)'; }
 
 # Screen states that mean "no TSO session here": the TK4- logo/logon panel
 # ("Logon ===>", the credits line) or the empty logon prompt.
-LOGGED_OFF_PAT='Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version' 
+# How logoff is issued and how "we are logged off" is recognised. The default pattern is
+# TK4-/TK5-shaped (Hercules banner, VTAM logon panel); sites with a different logon screen
+# set LOGGED_OFF_PATTERN, and a site whose command is not LOGOFF sets LOGOFF_COMMAND.
+MVS_LOGOFF_COMMAND=${MVS_LOGOFF_COMMAND:-LOGOFF}
+LOGGED_OFF_PAT=${MVS_LOGGED_OFF_PATTERN:-'Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version|USERID ===>|Logon ==='}
 
 # ---------------------------------------------------------------- emulator
 session_start() {
@@ -350,6 +354,34 @@ _login_bail() { # _login_bail <code>; prints and records MVS_LAST_ERROR
 # instead of a TSO command prompt. PF(3) leaves ISPF and lands on READY; LOGOFF only
 # works from a command prompt, so both logon and logoff have to know about this.
 _ispf_shown() { scrn 2>/dev/null | grep -qiE 'ISPF primary option menu|ISPF PARMS|PANEL +: ISP'; }
+
+# Escape whatever panel we are on and get back to a command prompt, using only keys:
+# ISPF/menus -> PF(3), a REENTER prompt -> Clear, everything else -> Enter (a few times).
+# This is what logoff needs after a failed transfer has left a panel behind.
+_escape_to_prompt() { # [max] -> 0 when at the prompt
+  local i=0 max="${1:-6}"
+  while [ "$i" -lt "$max" ]; do
+    i=$((i + 1))
+    scrn | grep -qiE "$MVS_READY_PATTERN" && return 0
+    if scrn | grep -q 'REENTER'; then
+      _clear_reenter || true
+      continue
+    fi
+    if _ispf_shown; then
+      _leave_ispf 2 || true
+      scrn | grep -qiE "$MVS_READY_PATTERN" && return 0
+      continue
+    fi
+    if scrn | grep -q "TSO Applications"; then
+      act 'PF(3)'; _wait_pat "$MVS_READY_PATTERN" 4000 || true
+      continue
+    fi
+    # a panel we do not know: PF(3) is the polite way out, Enter as a last resort
+    if [ "$i" -le 2 ]; then act Clear; sleep 0.2; act Enter; else act 'PF(3)'; fi
+    _wait_pat "$MVS_READY_PATTERN" 3000 || sleep 0.2
+  done
+  scrn | grep -qiE "$MVS_READY_PATTERN"
+}
 
 _leave_ispf() { # _leave_ispf [max] - PF(3) out of ISPF, return 0 when READY
   local i=0 max="${1:-3}" rc=1
@@ -746,168 +778,63 @@ mvs_logoff() {
     _mvs_started=1
     return 0
   fi
-  local ok=0
 
-  _clear_reenter || true       # a rejected command must not swallow the LOGOFF
-  act Attn                     # abort a pending IND$FILE, if any
-  # LOGOFF is a TSO command: from ISPF it just lands in the Option field as an invalid
-  # option, and a closed connection then strands the userid (IKT108I, "IN USE" forever
-  # until TSO is restarted). Walk back to a command prompt first.
-  if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
-    _leave_ispf 3 || true
-  fi
-  act Clear; sleep 0.1
-  act Enter; sleep 0.2
-  scrn | grep -qiE "$MVS_READY_PATTERN" || _leave_ispf 2 || true
-  act "String(\"LOGOFF\")"
-  act Enter
-
-  # The host log is authoritative and fast when the HTTP console is available; the
-  # screen is the fallback (and the only signal in 3270-only setups), so give it more
-  # time when there is no log to consult.
+  # The host log is authoritative and fast when the HTTP console is available; the screen
+  # is the fallback (and the only signal in a 3270-only setup), so give it more time then.
   local screen_wait=2000
   _http_available || screen_wait=4000
-  sleep 0.3
-  if _verify_logoff_log; then ok=1
-  elif _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then ok=1
-  fi
 
-  if [ "$ok" = 0 ]; then
-    act Clear; sleep 0.1; act "String(\"LOGOFF\")"; act Enter
-    sleep 0.3
-    if _verify_logoff_log; then ok=1
-    elif _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then ok=1
+  _logoff_attempt() { # one escape + LOGOFF round; 0 when the logoff is confirmed
+    _clear_reenter || true
+    # a failed transfer can leave any panel behind, and LOGOFF typed into a panel is
+    # silently ignored - so escape first, whatever we are looking at
+    if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
+      _escape_to_prompt 6 || true
     fi
+    act Clear; sleep 0.1
+    act Enter; sleep 0.2
+    if ! scrn | grep -qiE "$MVS_READY_PATTERN"; then
+      _escape_to_prompt 4 || true
+    fi
+    act "String(\"$MVS_LOGOFF_COMMAND\")"
+    act Enter
+    sleep 0.3
+    if _verify_logoff_log; then return 0; fi
+    if _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then return 0; fi
+    # not logged off: some sites answer LOGOFF with a confirmation ("LOGOFF? ENTER Y")
+    if scrn | grep -qiE 'ENTER Y|ARE YOU SURE|CONFIRM'; then
+      act "String(\"Y\")"; act Enter; sleep 0.5
+      if _verify_logoff_log; then return 0; fi
+      if _wait_pat "$LOGGED_OFF_PAT" "$screen_wait"; then return 0; fi
+    fi
+    return 1
+  }
+
+  local ok=0
+  act Attn                     # abort a pending IND$FILE, if any
+  if _logoff_attempt; then ok=1; fi
+  if [ "$ok" = 0 ]; then
+    _vlog "logoff: retrying after another escape"
+    if _logoff_attempt; then ok=1; fi
   fi
 
   _mvs_logged_on=0
-  _progress logoff "$MVS_USER"
   if [ "$ok" = 1 ]; then
+    _progress logoff "$MVS_USER"
     _vlog "logoff confirmed"
-  elif _http_available; then
+    return 0
+  fi
+
+  # Nothing confirmed: say it in the log the client shows, not only on stderr. A userid left
+  # logged on is worth a warning the user actually sees.
+  _progress fail "logoff $MVS_USER not confirmed - the userid may still be logged on"
+  mvs_diag "logoff of $MVS_USER could not be confirmed"
+  if _http_available; then
     echo "WARNING: $MVS_USER may still be logged on - check for a stranded session" >&2
   else
-    echo "WARNING: logoff could not be verified (no HTTP console); if the userid is now IN USE, clear TSO with 'P TSO' + 'S TSO'" >&2
+    echo "WARNING: logoff could not be verified (no host console) - if the userid is now IN USE, clear it on the console or wait for the TSO timeout" >&2
   fi
   return 0
-}
-
-# ---------------------------------------------------------------- TSO
-mvs_ready() { # force a freshly painted READY prompt with a real input field
-  act Clear; sleep 0.1
-  act Enter
-  _wait_pat "$MVS_READY_PATTERN" 5000 || true
-}
-
-_page_loop() { # collects paged output; writes to $1, echoes the page count
-  local outfile="$1" page=0 out marker
-  : > "$outfile"
-  while [ "$page" -lt 60 ]; do
-    page=$((page + 1))
-    out=$(scrn | sed -e 's/[[:space:]]*$//')
-    marker=$(printf '%s\n' "$out" | grep -cE '^ *\*\*\* *$')
-    printf '%s\n' "$out" \
-      | grep -vE '^ *$|^ *READY *$|^ *\*\*\* *$' >> "$outfile"
-    [ "$marker" -eq 0 ] && break
-    act Enter
-    _unlock || _wait_pat "\*\*\*|READY" 10000 || true
-    _wait_pat "\*\*\*|READY" 10000 || true
-    [ -n "${MVS_PAGE_DELAY:-}" ] && sleep "$MVS_PAGE_DELAY"
-  done
-  echo "$page"
-}
-
-# NOTE: never run mvs_tso inside $(...) -- the session must live in the main shell,
-# otherwise the logon happens in a subshell and the parent's cleanup cannot log off.
-MVS_OUT=""
-_clear_reenter() { # answer a "REENTER -" prompt, leaving a command prompt behind
-  scrn | grep -q "REENTER" || return 1
-  _log "TSO rejected the last command (REENTER) - clearing"
-  act Clear; sleep 0.2; act Enter
-  _wait_pat "$MVS_READY_PATTERN" 5000 || true
-  return 0
-}
-
-mvs_tso() { # mvs_tso <command>; paged output lands in $MVS_OUT
-  mvs_login || return $?
-  _progress tso "$1"
-  mvs_ready
-  act "String(\"$1\")"
-  act Enter
-  _unlock || _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
-  _wait_pat "\*\*\*|READY|INVALID|NOT |IKJ" 20000 || true
-  MVS_OUT=$(mktemp)
-  local pages
-  pages=$(_page_loop "$MVS_OUT")
-  _clear_reenter || true
-  grep -vF "$1" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
-  _vlog "tso: $pages page(s)"
-  return 0
-}
-
-# Send a TSO command that does not fit on one 80-column input line. TSO asks "REENTER -"
-# for the rest, so the command is split at word boundaries and each chunk is typed in.
-mvs_tso_long() { # mvs_tso_long <command>; output lands in $MVS_OUT
-  local text="$1" chunk="" word width="${MVS_TSO_WIDTH:-68}"
-  mvs_login || return $?
-  mvs_ready
-  local -a words=()
-  read -r -a words <<<"$text"
-  local i=0
-  while [ "$i" -lt "${#words[@]}" ]; do
-    word="${words[$i]}"
-    if [ -z "$chunk" ]; then
-      chunk="$word"
-    elif [ $(( ${#chunk} + 1 + ${#word} )) -le "$width" ]; then
-      chunk="$chunk $word"
-    else
-      act "String(\"$chunk\")"; act Enter
-      _wait_pat "REENTER|READY|\\*\\*\\*" 15000 || true
-      chunk="$word"
-    fi
-    i=$((i + 1))
-  done
-  [ -n "$chunk" ] && { act "String(\"$chunk\")"; act Enter; }
-  # a rejected line leaves TSO at "REENTER -": clear it, or the next command is eaten
-  if scrn | grep -q "REENTER"; then
-    MVS_LAST_ERROR="TSO rejected the command (REENTER)"
-    act Clear; sleep 0.2; act Enter
-    _wait_pat "$MVS_READY_PATTERN" 5000 || true
-    MVS_OUT=$(mktemp); scrn > "$MVS_OUT"
-    return 1
-  fi
-  _unlock || _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
-  _wait_pat "REENTER|READY|\\*\\*\\*|INVALID|NOT |IKJ" 20000 || true
-  MVS_OUT=$(mktemp)
-  _page_loop "$MVS_OUT" >/dev/null
-  grep -vF "$chunk" "$MVS_OUT" > "$MVS_OUT.f" 2>/dev/null && mv "$MVS_OUT.f" "$MVS_OUT"
-  return 0
-}
-
-# Run a TSO command and fail if the host printed an error for it.
-mvs_tso_ok() {
-  mvs_tso "$1" || return 1
-  if grep -qiE "ALREADY EXISTS|NOT FOUND|INVALID|COMMAND NOT|NOT AUTHORIZED|FAILED|IKJ5[0-9]+I .*(ERROR|NOT)" "$MVS_OUT" 2>/dev/null; then
-    MVS_LAST_ERROR=$(grep -iE "ALREADY EXISTS|NOT FOUND|INVALID|NOT AUTHORIZED|FAILED" "$MVS_OUT" | head -1)
-    return 1
-  fi
-  return 0
-}
-
-# ---------------------------------------------------------------- transfers
-xfer_get() { # xfer_get <DS(MEM)> <localfile>
-  local host="$1" local="$2"
-  _progress get "$host"
-  mvs_ready
-  rm -f "$local"    # IND$FILE defaults to Exist=keep; an existing (mktemp) file fails
-  act "Transfer(Direction=receive,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace)"
-}
-
-xfer_put() { # xfer_put <DS(MEM)> <localfile> [extra options]
-  local host="$1" local="$2" extra="${3:-}"
-  _progress put "$host"
-  mvs_ready
-  act "Transfer(Direction=send,\"HostFile='$host'\",LocalFile=$local,Mode=ascii,Cr=remove,Exist=replace${extra:+,$extra})"
 }
 
 # ---------------------------------------------------------------- console (8038)

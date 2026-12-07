@@ -423,6 +423,8 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       login_profile) MVS_LOGIN_PROFILE="$val" ;;
       applid) MVS_APPLID="$val" ;;
       login_timeout) MVS_LOGIN_TIMEOUT="$val" ;;
+      logoff_command) MVS_LOGOFF_COMMAND="$val" ;;
+      logged_off_pattern) LOGGED_OFF_PAT="$val" ;;
       ready_pattern) MVS_READY_PATTERN="$val" ;;
       logon_enter_limit) MVS_LOGON_ENTER_LIMIT="$val" ;;
       mirror_root) MVS_MIRROR="$val" ;;

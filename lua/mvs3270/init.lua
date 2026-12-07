@@ -108,6 +108,7 @@ local PROJECT_KEYS = {
   "cli_kind", "cli_path", "emulator", "http_check",
   "logon_route", "ready_pattern", "logon_enter_limit",
   "login_script", "login_profile", "applid", "login_timeout", "tls_name",
+  "logoff_command", "logged_off_pattern",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
   "filetype_detect", "filetypes",
 }
@@ -170,6 +171,8 @@ sync_cli = function()
       MVS_LOGIN_PROFILE = M.config.login_profile,
       MVS_APPLID = M.config.applid,
       MVS_LOGIN_TIMEOUT = M.config.login_timeout and tostring(M.config.login_timeout) or nil,
+      MVS_LOGOFF_COMMAND = M.config.logoff_command,
+      MVS_LOGGED_OFF_PATTERN = M.config.logged_off_pattern,
       MVS_LOGON_ROUTE = (type(M.config.logon_route) == "table")
         and table.concat(M.config.logon_route, ",") or M.config.logon_route,
       MVS_READY_PATTERN = M.config.ready_pattern,

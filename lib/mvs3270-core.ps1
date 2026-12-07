@@ -39,6 +39,9 @@ $cfgLoginScript = '';         if ($env:MVS_LOGIN_SCRIPT) { $cfgLoginScript = $en
 $cfgLoginProfile = '';        if ($env:MVS_LOGIN_PROFILE) { $cfgLoginProfile = $env:MVS_LOGIN_PROFILE }
 $cfgApplid = 'TSO';           if ($env:MVS_APPLID) { $cfgApplid = $env:MVS_APPLID }
 $cfgLoginTimeout = 10000;     if ($env:MVS_LOGIN_TIMEOUT) { $cfgLoginTimeout = [int]$env:MVS_LOGIN_TIMEOUT }
+$cfgLogoffCmd = 'LOGOFF';     if ($env:MVS_LOGOFF_COMMAND) { $cfgLogoffCmd = $env:MVS_LOGOFF_COMMAND }
+$cfgLoggedOff = 'Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version'
+if ($env:MVS_LOGGED_OFF_PATTERN) { $cfgLoggedOff = $env:MVS_LOGGED_OFF_PATTERN }
 $cfgCache = $null
 if ($env:MVS_CACHE) { $cfgCache = $env:MVS_CACHE }
 elseif ($env:LOCALAPPDATA) { $cfgCache = Join-Path $env:LOCALAPPDATA 'mvs3270' }
@@ -65,6 +68,8 @@ $script:S = @{
     LoginProfile = $cfgLoginProfile
     Applid     = $cfgApplid
     LoginTimeout = $cfgLoginTimeout
+    LogoffCommand = $cfgLogoffCmd
+    LoggedOffPattern = $cfgLoggedOff
     HttpState  = ''
     Verbose    = ($env:MVS_VERBOSE -eq '1')
     Quiet      = ($env:MVS_QUIET -eq '1')
@@ -524,7 +529,7 @@ function Stop-Logon {
         try { [void](Invoke-Action 'Clear') } catch { }
         return
     }
-    $loggedOffPat = 'Logon ===>|CREDITS|ENTER USERID|IKJ56700A|Hercules Version'
+    $loggedOffPat = $script:S.LoggedOffPattern
     $screenWait = 4000
     if (Test-HttpConsole) { $screenWait = 2000 }
     $ok = $false
@@ -537,7 +542,7 @@ function Stop-Logon {
         } catch { }
         [void](Invoke-Action 'Clear')
         Start-Sleep -Milliseconds 100
-        [void](Invoke-Action ('String("LOGOFF")'))
+        [void](Invoke-Action ('String("{0}")' -f $script:S.LogoffCommand))
         [void](Invoke-Action 'Enter')
         Start-Sleep -Milliseconds 300
         if (Get-HostLogoffSeen) { $ok = $true }
@@ -545,7 +550,7 @@ function Stop-Logon {
         if (-not $ok) {
             [void](Invoke-Action 'Clear')
             Start-Sleep -Milliseconds 100
-            [void](Invoke-Action ('String("LOGOFF")'))
+            [void](Invoke-Action ('String("{0}")' -f $script:S.LogoffCommand))
             [void](Invoke-Action 'Enter')
             Start-Sleep -Milliseconds 300
             if (Get-HostLogoffSeen) { $ok = $true }
