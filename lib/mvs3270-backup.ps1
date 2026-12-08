@@ -123,53 +123,9 @@ function New-BackupJcl([string]$job, $steps) {
 # mvs backup DS[@TARGET]... [--suffix S] [--dry-run] [--to DIR] [--json]
 # mvs backup --list DS
 function Invoke-Backup([string[]]$items, [string]$suffix, [string]$to, [bool]$dryRun, [string]$listDs,
-                       [bool]$plan = $false) {
+                       [bool]$plan = $false, [bool]$check = $false, [bool]$save = $false) {
     if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }
     if ($suffix) { $script:BackupSuffix = $suffix }
-
-    if ($plan) {
-        # what the panel draws: the manifest's datasets, plus the catalog (one LISTC) to know
-        # which targets already exist and which backups are there
-        Require-Password
-        Start-Logon
-        $dfmt = Get-BackupSuffix
-        $catalog = @{}
-        $out = ''
-        try { $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $script:S.User) } catch { $out = '' }
-        if ($out) {
-            foreach ($line in ($out -split "`r?`n")) {
-                $m = [regex]::Match($line, '(?:ENTRY|NONVSAM)\s+-*\s*([A-Z0-9@#$]+\.[A-Z0-9@#$.]+)')
-                if ($m.Success) { $catalog[$m.Groups[1].Value] = $true }
-            }
-        }
-        $state = Read-MirrorManifest
-        $itemsJson = @()
-        foreach ($d in $state.Datasets) {
-            $target = $d.Name + '.' + $dfmt
-            $exists = 'false'; if ($catalog.ContainsKey($target)) { $exists = 'true' }
-            $itemsJson += ('{{"id":"{0}","kind":"{1}","target":"{2}","exists":{3}}}' -f `
-                (ConvertTo-JsonEscape $d.Name), (ConvertTo-JsonEscape $d.Kind), (ConvertTo-JsonEscape $target), $exists)
-        }
-        if ($script:Json) {
-            $bk = @()
-            foreach ($b in $state.Backups) {
-                $okText = 'true'; if (-not $b.Ok) { $okText = 'false' }
-                $bk += ('{{"id":"{0}","to":"{1}","at":"{2}","job":"{3}","ok":{4}}}' -f `
-                    (ConvertTo-JsonEscape $b.Id), (ConvertTo-JsonEscape $b.To), $b.At,
-                    (ConvertTo-JsonEscape $b.Job), $okText)
-            }
-            Write-Output ('{{"root":"{0}","suffix":"{1}","datasets":[{2}],"backups":[{3}]}}' -f `
-                (ConvertTo-JsonEscape (Get-MirrorRelativeRoot)), (ConvertTo-JsonEscape $dfmt),
-                ($itemsJson -join ','), ($bk -join ','))
-        } else {
-            foreach ($d in $state.Datasets) {
-                $target = $d.Name + '.' + $dfmt
-                $tag = ''; if ($catalog.ContainsKey($target)) { $tag = ' (exists)' }
-                Write-Output ('{0,-32} {1,-3} -> {2}{3}' -f $d.Name, $d.Kind, $target, $tag)
-            }
-        }
-        return
-    }
 
     if ($listDs) {
         Require-Password
@@ -181,6 +137,93 @@ function Invoke-Backup([string[]]$items, [string]$suffix, [string]$to, [bool]$dr
         } else {
             if ($names.Count -eq 0) { Write-Info ("no backups of {0} on the host" -f $listDs) }
             foreach ($n in $names) { Write-Output $n }
+        }
+        return
+    }
+
+    if ($plan) {
+        # The panel's data: local by default (the manifest's backups and the saved plan);
+        # --check adds the host's answer, --save writes the list back.
+        $dfmt = Get-BackupSuffix
+        $include = @()
+        if ($env:MVS_BACKUP_INCLUDE) {
+            foreach ($part in ($env:MVS_BACKUP_INCLUDE -split ',')) {
+                if (-not $part) { continue }
+                $want = $true; $target = ''; $id = $part
+                if ($id -match '=n$') { $want = $false; $id = $id.Substring(0, $id.Length - 2) }
+                elseif ($id -match '=w$') { $id = $id.Substring(0, $id.Length - 2) }
+                if ($id.Contains('@')) { $target = $id.Substring($id.IndexOf('@') + 1); $id = $id.Substring(0, $id.IndexOf('@')) }
+                $include += @{ Id = $id.ToUpperInvariant(); Target = $target; Want = $want }
+            }
+        }
+
+        $state = Read-MirrorManifest
+        $ids = New-Object System.Collections.ArrayList
+        $addId = {
+            param($n)
+            $n = [string]$n
+            if (-not $n) { return }
+            if (-not $ids.Contains($n)) { [void]$ids.Add($n) }
+        }
+        foreach ($p in $state.Plan) { & $addId $p.Id }
+        foreach ($b in $state.Backups) { & $addId $b.Id }
+        foreach ($i in $include) { & $addId $i.Id }
+
+        $catalog = @{}
+        if ($check) {
+            Require-Password
+            Start-Logon
+            $out = ''
+            try { $out = Invoke-TsoCommand ("LISTC LEVEL('{0}')" -f $script:S.User) } catch { $out = '' }
+            if ($out) {
+                foreach ($line in ($out -split "`r?`n")) {
+                    $m = [regex]::Match($line, '(?:ENTRY|NONVSAM)\s+-*\s*([A-Z0-9@#$]+\.[A-Z0-9@#$.]+)')
+                    if ($m.Success) { $catalog[$m.Groups[1].Value] = $true }
+                }
+            }
+        }
+
+        $rows = @()
+        foreach ($id in $ids) {
+            $target = ''; $want = $true; $at = ''; $exists = $false
+            $p = $state.Plan | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            if ($p) { $target = $p.Target; $want = $p.Want; $at = $p.At; $exists = $p.Exists }
+            $i = $include | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            if ($i) { if ($i.Target) { $target = $i.Target }; $want = $i.Want }
+            if (-not $target) { $target = $id + '.' + $dfmt }
+            if ($check) {
+                $exists = $catalog.ContainsKey($target)
+                $at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                if ($exists) { Write-Progress2 'note' ("{0}: {1} already exists on the host" -f $id, $target) }
+            }
+            $rows += @{ Id = $id; Target = $target; Want = $want; At = $at; Exists = $exists }
+        }
+        if ($save) { Save-BackupPlan $rows }
+
+        if ($script:Json) {
+            $r = @()
+            foreach ($row in $rows) {
+                $wantText = 'true'; if (-not $row.Want) { $wantText = 'false' }
+                $existText = 'false'; if ($row.Exists) { $existText = 'true' }
+                $r += ('{{"id":"{0}","target":"{1}","want":{2},"exists":{3},"at":"{4}","found":[]}}' -f `
+                    (ConvertTo-JsonEscape $row.Id), (ConvertTo-JsonEscape $row.Target), $wantText, $existText, $row.At)
+            }
+            $bk = @()
+            foreach ($b in $state.Backups) {
+                $okText = 'true'; if (-not $b.Ok) { $okText = 'false' }
+                $bk += ('{{"id":"{0}","to":"{1}","at":"{2}","job":"{3}","ok":{4}}}' -f `
+                    (ConvertTo-JsonEscape $b.Id), (ConvertTo-JsonEscape $b.To), $b.At,
+                    (ConvertTo-JsonEscape $b.Job), $okText)
+            }
+            Write-Output ('{{"root":"{0}","suffix":"{1}","checked":{2},"rows":[{3}],"backups":[{4}]}}' -f `
+                (ConvertTo-JsonEscape (Get-MirrorRelativeRoot)), (ConvertTo-JsonEscape $dfmt),
+                $check.ToString().ToLowerInvariant(), ($r -join ','), ($bk -join ','))
+        } else {
+            foreach ($row in $rows) {
+                $tag = ' '; if ($row.Want) { $tag = '*' }
+                $note = ''; if ($row.Exists) { $note = 'exists on the host' }
+                Write-Output ('{0} {1,-32} -> {2,-32} {3}' -f $tag, $row.Id, $row.Target, $note)
+            }
         }
         return
     }

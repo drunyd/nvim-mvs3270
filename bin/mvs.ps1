@@ -444,6 +444,9 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--check') { $script:StageCheck = $true }
     elseif ($a -eq '--go') { $script:StageGo = $true }
     elseif ($a -eq '--plan') { $script:BackupPlan = $true }
+    elseif ($a -eq '--save') { $script:BackupSave = $true }
+    elseif ($a -eq '--include') { $i++; $env:MVS_BACKUP_INCLUDE = [string]$argv[$i] }
+    elseif ($a -like '--include=*') { $env:MVS_BACKUP_INCLUDE = $a.Substring(10) }
     elseif ($a -eq '--keep-local') { $script:KeepLocal = $true }
     elseif ($a -eq '--no-ignore') { $script:NoIgnore = $true }
     elseif ($a -eq '--remote') { $script:RemoteCheck = $true }
@@ -502,7 +505,7 @@ try {
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
         'backup'  {
-            Invoke-Backup ([string[]]$script:CmdArgs) $script:BackupSuffix $script:MirrorTo $script:DryRun $script:BackupList $script:BackupPlan
+            Invoke-Backup ([string[]]$script:CmdArgs) $script:BackupSuffix $script:MirrorTo $script:DryRun $script:BackupList $script:BackupPlan $script:StageCheck $script:BackupSave
         }
         'stage'   {
             if ($script:StageGo) {

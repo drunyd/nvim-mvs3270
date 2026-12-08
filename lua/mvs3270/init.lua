@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.16.0"
+M.version = "0.17.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -882,17 +882,24 @@ end
 -- ---------------------------------------------------------------- backups (host -> host)
 --- The backup plan: the manifest's datasets with the target this run would use, and the
 --- backups already recorded. One LISTC on the host, so it is quick.
-M.backup_targets = with_pass(function(cb)
-  cli.run({ "backup", "--plan", "--to", M.mirror_dir() }, { json = true },
-    function(res, err, code)
-      if not res then return cb(nil, err, code) end
-      local rows = {}
-      for _, d in ipairs(res.datasets or {}) do
-        table.insert(rows, { id = d.id, kind = d.kind, target = d.target, exists = d.exists })
-      end
-      cb({ root = res.root, suffix = res.suffix, rows = rows, backups = res.backups or {} },
-         nil, 0)
-    end)
+--- opts: { check = bool, save = bool, include = "ID@TARGET=w,…" }
+M.backup_targets = with_pass(function(opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "backup", "--plan", "--to", M.mirror_dir() }
+  if opts.check then table.insert(args, "--check") end
+  if opts.save then table.insert(args, "--save") end
+  if opts.include and opts.include ~= "" then vim.list_extend(args, { "--include", opts.include }) end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    local rows = {}
+    for _, d in ipairs(res.rows or res.datasets or {}) do
+      table.insert(rows, { id = d.id, kind = d.kind, target = d.target,
+                           exists = d.exists, want = d.want, at = d.at, found = d.found })
+    end
+    cb({ root = res.root, suffix = res.suffix, rows = rows, backups = res.backups or {},
+         checked = res.checked }, nil, 0)
+  end)
 end)
 
 --- Backups of one dataset found on the host (below it, matching the suffix pattern).

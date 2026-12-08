@@ -717,59 +717,70 @@ The data never leaves MVS. A backup is a **host-side copy**: one job, one step p
 for sequential ones. Nothing is downloaded, nothing is deleted, and an existing target is never
 overwritten.
 
-```
- MVS backup — mvs     suffix D%y%m%d     4 to back up · 2 blocked · host checked 14:31
- space pick   n name   s suffix   l history   r re-check   <CR> submit   q close
+The panel opens from **local information only** — the datasets that already have a recorded
+backup, plus the list last saved with `r`. No session, no host call: it appears instantly, and it
+is simply empty until there is something to show (or until you add something with `a`).
 
- *  HERC01.LOADLIB              PO  U                   13 member(s)   last HERC01.LOADLIB.D261205 ok
-      → HERC01.LOADLIB.D261208
- *  HERC01.PRACTICE.JCL         PO  FB 80 3120          12 member(s)   never
-      → HERC01.PRACTICE.JCL.D261208
- !  HERC01.PROD.JCL             PS  FB 80 8000          target name is 46 chars (max 44)
-      → HERC01.PROD.JCL.D261208
- !  HERC01.WORK.LOADLIB         PO  U                   HERC01.WORK.LOADLIB.D261208 already exists
+```
+ MVS backup — mvs     suffix D261208     2 to back up · 1 done · 0 blocked · host checked 17:11
+ a add by mask   space pick   n name   s suffix   l history   r check + save   <CR> back up   q close
+
+ *  HERC01.LOADLIB            PO -> HERC01.LOADLIB.D261208        last HERC01.LOADLIB.D261205
+ *  HERC01.PRACTICE.JCL       PO -> HERC01.PRACTICE.JCL.D261208
+ =  HERC01.TEST.LOADLIB       PO -> HERC01.TEST.LOADLIB.D261208   last HERC01.TEST.LOADLIB.D261208
+ !  HERC01.WORK.LOADLIB       PO -> HERC01.WORK.LOADLIB.D261208
+      target exists on the host - press n to rename
 ```
 
 | key | does |
 |---|---|
-| `<Space>` | pick / un-pick a dataset (screen only) |
-| `n` | edit the target for this row — the default is only a suggestion, any legal name works |
+| `a` | add datasets by mask (dataset level only — a backup is a whole dataset, never a member) |
+| `<Space>` | pick / un-pick the row (screen only) |
+| `n` | edit the target for this row — the default is only a suggestion |
 | `s` | change the suffix for the run (default `D%y%m%d`, max 8 chars, `strftime`) |
-| `l` | **history of this dataset** — from the manifest *and* from a `LISTC` below it, matched against the suffix |
-| `r` | re-check the host (which targets already exist, which backups are there) |
-| `a` | add datasets from the host (mask → picker) |
-| `<CR>` | submit one job for everything marked, after one confirmation |
+| `l` | history of this dataset: the manifest's records *and* a `LISTC` below it, matched against the suffix |
+| `r` | compare the list with the host **and save it** — closing and reopening shows the same rows |
+| `<CR>` | submit one job for the picked rows whose target does not exist yet |
 
-`l` opens the history in the same panel (`h` back):
+**What `<CR>` does per row**, in the order it decides:
+
+1. the same target already recorded locally as a backup today → `=` "already backed up", nothing happens;
+2. the target exists on the host (found by `r`, or right before submitting) → `!` with the reason, so you can rename it with `n`;
+3. otherwise → it goes into the job. Rows that are not picked are simply not submitted.
+
+`l` shows the history in the same panel (`h` back):
 
 ```
  ✓  HERC01.LOADLIB.D261208    261208 14:31  JOB00123
  ✓  HERC01.LOADLIB.D261201    261201 18:44  (host only)
- ✗  HERC01.LOADLIB.D261130    261130 07:10  JOB00740   in the manifest, gone from the host
+ ✗  HERC01.LOADLIB.D261130    261130 07:10  JOB00740
 ```
 
 Two sources, because neither alone is complete: the manifest knows every backup this tool made
 (however you named it), the `LISTC` finds ones made by ISPF or by somebody else — but only those
-that sit *below* the dataset. A backup stored as `HERC01.D261208.LOADLIB` is recorded in the
-manifest, not found by the scan; that is why both are shown.
+that sit *below* the dataset. A backup stored as `HERC01.D261208.LOADLIB` is in the manifest, not
+in the scan; that is why both are shown.
 
-Nothing is verified by trust: after the job ends each target is checked with `LISTDS` (exists,
-same RECFM/BLKSIZE, same member count for a PDS) and, when the Hercules console is available,
-with the job's `$D J` messages. The tasks log carries `#backup`, `#job`, `#ok`/`#fail` per
-dataset, and the manifest records every backup (`"backups": [{id, to, at, job, ok}]`).
+After the job each target is checked with `LISTDS` (exists, same RECFM/BLKSIZE, same member count
+for a PDS) and, when the Hercules console is available, with the job's `$D J` messages. The tasks
+log carries `#backup`, `#job`, `#ok`/`#fail` per dataset, and the manifest records every backup
+(`"backups": [{id, to, at, job, ok}]`) and the saved list (`"backup_plan": [{id, target, want,
+at, exists}]`).
 
-From the shell — `--dry-run` prints the exact JCL, which is the safest first step on a new host:
+From the shell — `--dry-run` prints the exact JCL, the safest first step on a new host:
 
 ```sh
+mvs backup --plan                       # the panel's list, locally
+mvs backup --plan --check --save         # what the panel's r does
 mvs backup HERC01.LOADLIB --dry-run
 mvs backup HERC01.LOADLIB HERC01.PROD.JCL
 mvs backup HERC01.LOADLIB@HERC01.LOADLIB.D261208   # explicit target
-mvs backup --list HERC01.LOADLIB                    # what exists on the host
+mvs backup --list HERC01.LOADLIB                    # backups found on the host
 ```
 
 Config keys: `backup_suffix = D%y%m%d`, `backup_job_card = "//MVSBKP JOB (ACCT),'…',CLASS=A,MSGCLASS=X"`.
 
-`B` in any dataset picker (`:MvsList`, `:MvsExport`, `a` in `:MvsStage`) opens the same panel with
+`B` in any dataset picker (`:MvsList`, `:MvsExport`, `a` in `:MvsStage`) opens the panel with
 those datasets already picked.
 
 ## Seeing what is running: `:MvsTasks`

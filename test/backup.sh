@@ -68,6 +68,7 @@ DS_MEMBERS=( "HERC01.LOADLIB|MODA MODB" "HERC01.PLAIN.JCL|ONE TWO" )
 # (an existing target is just another dataset in the table)
 DS_ATTRS+=( "HERC01.LOADLIB.D260101|FB|80|3120|PO" )
 
+
 mvs_tso() { # <command>
   local cmd="$1" ds line attrs
   : > "$MVS_OUT"
@@ -96,6 +97,14 @@ mvs_tso() { # <command>
       ds=${cmd#LISTC LEVEL(\'}; ds=${ds%%\'*}
       for line in "${DS_MEMBERS[@]}"; do :; done
       printf '\n' > "$MVS_OUT"
+      if [ "$ds" = "HERC01" ]; then
+        for line in "${DS_ATTRS[@]}"; do
+          printf ' NONVSAM ------- %s\n      IN-CAT --- SYS1.UCAT\n' "${line%%|*}" >> "$MVS_OUT"
+        done
+        # today's target of the LOADLIB, as the catalog would report it
+        printf ' NONVSAM ------- HERC01.LOADLIB.D%s\n      IN-CAT --- SYS1.UCAT\n' "$(date +%y%m%d)" >> "$MVS_OUT"
+        return 0
+      fi
       if [ "$ds" = "HERC01.LOADLIB" ]; then
         printf ' NONVSAM ------- HERC01.LOADLIB.D261208\n      IN-CAT --- SYS1.UCAT\n' >> "$MVS_OUT"
         printf ' NONVSAM ------- HERC01.LOADLIB.D261201\n      IN-CAT --- SYS1.UCAT\n' >> "$MVS_OUT"
@@ -190,6 +199,22 @@ check "the files section survived"           'grep -q "HERC01.LOADLIB/MODA" "$MV
 check "the old backup is still recorded"     'grep -q "HERC01.LOADLIB.D261205" "$MVS_MANIFEST"'
 check "the manifest is still valid JSON"     'python3 -c "import json,sys; json.load(open(\"$MVS_MANIFEST\"))"'
 check "no bogus backups from file records"   '[ "$(grep -c "\"to\": " "$MVS_MANIFEST")" = 2 ]'
+
+echo "== the panel's list (local, then saved)"
+out=$(run_backup --plan 2>&1)
+check "the plan starts from the manifest (one earlier backup)" 'printf "%s" "$out" | grep -q "HERC01.LOADLIB"'
+out=$(run_backup --plan --save --include 'HERC01.PLAIN.JCL@HERC01.PLAIN.JCL.X1=n' 2>&1)
+[ -n "${BKP_DEBUG:-}" ] && { echo "--- plan output:"; printf '%s\n' "$out"; }
+check "an include can add a dataset with a target"            'printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL.X1"'
+check "an include can un-pick a row"                          'printf "%s" "$out" | grep -qE "^  HERC01[.]PLAIN[.]JCL"'
+check "the plan is saved in the manifest"                     'grep -q "\"target\": \"HERC01.PLAIN.JCL.X1\"" "$MVS_MANIFEST"'
+check "the saved plan keeps the pick state"                   'grep -q "\"want\": false" "$MVS_MANIFEST"'
+out=$(run_backup --plan 2>&1)
+check "reopening shows the same list"                         'printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL.X1"'
+out=$(run_backup --plan --check --save 2>&1)
+check "checking marks the existing target"                    'printf "%s" "$out" | grep -q "^\* HERC01.LOADLIB .*exists"'
+check "the check is saved"                                    'grep -q "\"exists\": true" "$MVS_MANIFEST"'
+check "json rows carry the state"                             '( JSON=1 run_backup --plan ) | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"rows\"]; assert any(r[\"id\"]==\"HERC01.LOADLIB\" for r in d[\"rows\"]); assert \"backups\" in d"'
 
 echo "== the host scan behind 'l'"
 out=$(run_backup --list HERC01.LOADLIB 2>&1)

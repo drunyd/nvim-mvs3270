@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0
+
+- **The backup panel starts from local data only**: the datasets that already have a recorded
+  backup, plus the list last saved with `r`. No session, instant, and empty when there is nothing
+  to show. Adding is explicit (`a`, dataset level only — a backup is always a whole dataset).
+- **`r` checks the host *and saves the list*** (`"backup_plan"` in the manifest), so closing and
+  reopening the panel shows the same rows even if `<CR>` was never pressed.
+- **`<CR>` per row**: same target already recorded today → `=` "already backed up", nothing
+  happens; target exists on the host → `!` with the reason (rename it with `n`); otherwise it is
+  submitted. Un-picked rows are not submitted.
+- `mvs backup --plan [--check] [--save] [--include ID[@TARGET][=w|=n],…]` — the panel's commands;
+  bash and PowerShell.
+
 ## 0.16.0
 
 - **`:MvsBackup`** — host-side copies of whole datasets: `IEBCOPY` for partitioned data (load

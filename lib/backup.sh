@@ -120,11 +120,69 @@ _bkp_jcl() { # from {ds,target,dsorg,recfm,lrecl,blksize} rows on stdin -> JCL o
   done
 }
 
+# The include list the panel passes (`--include ID[@TARGET][=w|=n],...`) as a TSV file:
+# id, target (may be empty), want.
+_bkp_include_tsv() { # <list> -> file
+  local out; out=$(mktemp)
+  [ -n "${1:-}" ] || { printf '' > "$out"; printf '%s' "$out"; return 0; }
+  printf '%s\n' "$1" | tr ',' '\n' | while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    local want=true target=""
+    case "$item" in
+      *=n) want=false; item="${item%=n}" ;;
+      *=w) want=true;  item="${item%=w}" ;;
+    esac
+    case "$item" in
+      *"@"*) target="${item#*@}"; item="${item%%@*}" ;;
+    esac
+    item=$(printf '%s' "$item" | tr 'a-z' 'A-Z')
+    [ -n "$item" ] || continue
+    printf '%s\t%s\t%s\n' "$item" "$target" "$want"
+  done > "$out"
+  printf '%s' "$out"
+}
+
+# The panel's rows: every dataset we know locally to have a backup or to be planned, plus the
+# ones it passes in. Local only - one line per dataset:
+#   id <TAB> target <TAB> want <TAB> at <TAB> exists
+_bkp_plan_rows() { # <suffix> <include_tsv>
+  local dfmt="$1" inc="$2" id target want at exists ids plan_line inc_line
+  ids=$(mktemp)
+  {
+    mirror_backup_plan | cut -f1
+    mirror_backups    | cut -f1
+    [ -s "$inc" ] && cut -f1 "$inc"
+  } | grep -v '^$' | awk '!seen[$0]++' > "$ids"
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    target=""; want=true; at="-"; exists=false
+    plan_line=$(mirror_backup_plan | awk -F'\t' -v i="$id" '$1 == i { print; exit }')
+    if [ -n "$plan_line" ]; then
+      target=$(printf '%s' "$plan_line" | cut -f2)
+      want=$(printf '%s' "$plan_line" | cut -f3)
+      at=$(printf '%s' "$plan_line" | cut -f4)
+      exists=$(printf '%s' "$plan_line" | cut -f5)
+    fi
+    inc_line=$(awk -F'\t' -v i="$id" '$1 == i { print; exit }' "$inc" 2>/dev/null)
+    if [ -n "$inc_line" ]; then
+      local itarget iwant
+      itarget=$(printf '%s' "$inc_line" | cut -f2)
+      iwant=$(printf '%s' "$inc_line" | cut -f3)
+      [ -n "$itarget" ] && target="$itarget"
+      want="$iwant"
+    fi
+    [ -n "$target" ] || target="$id.$dfmt"
+    [ -n "$at" ] || at="-"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$target" "$want" "$at" "$exists"
+  done < "$ids"
+  rm -f "$ids"
+}
+
 # ------------------------------------------------------------------ commands
 # mvs backup DS[@TARGET]... [--suffix S] [--dry-run] [--to DIR] [--json]
 # mvs backup --list DS      list the backups found on the host for DS
 cmd_backup() {
-  local suffix="" dry=0 to="" list_ds="" plan=0 n_ok=0 n_skip=0 rc=0 jobid="" carrier="" member=""
+  local suffix="" dry=0 to="" list_ds="" plan=0 check=0 save=0 include="" n_ok=0 n_skip=0 rc=0 jobid="" carrier="" member=""
   local -a items=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -134,6 +192,10 @@ cmd_backup() {
       --to) to="$2"; shift ;;
       --to=*) to="${1#*=}" ;;
       --plan) plan=1 ;;
+      --check) check=1 ;;
+      --save) save=1 ;;
+      --include) include="$2"; shift ;;
+      --include=*) include="${1#*=}" ;;
       --list) list_ds="$2"; shift ;;
       --list=*) list_ds="${1#*=}" ;;
       -*) echo "backup: unknown option $1" >&2; exit 2 ;;
@@ -145,45 +207,76 @@ cmd_backup() {
   if [ -n "$to" ]; then mirror_init "$to" || exit 2; else mirror_init || exit 2; fi
 
   if [ "$plan" = 1 ]; then
-    need_pass
-    mvs_login || exit $?
-    local catalog; catalog=$(mktemp); : > "$catalog"
-    mvs_tso "LISTC LEVEL('$MVS_USER')" >/dev/null 2>&1 || true
-    grep -oE "(ENTRY|NONVSAM) +-* *[A-Z0-9@#$]+\.[A-Z0-9@#$.]+" "$MVS_OUT" 2>/dev/null \
-      | sed -E 's/^(ENTRY|NONVSAM) +-* *//' | sort -u > "$catalog"
-    local dfmt row_ds row_kind row_target exists
-    dfmt=$(_bkp_suffix)
+    local inc; inc=$(_bkp_include_tsv "$include")
+    local dfmt rows; dfmt=$(_bkp_suffix)
+    rows=$(mktemp)
+    _bkp_plan_rows "$dfmt" "$inc" > "$rows"
+    if [ "$check" = 1 ]; then
+      need_pass
+      mvs_login || exit $?
+      local catalog; catalog=$(mktemp); : > "$catalog"
+      mvs_tso "LISTC LEVEL('$MVS_USER')" >/dev/null 2>&1 || true
+      grep -oE "(ENTRY|NONVSAM) +-* *[A-Z0-9@#$]+\.[A-Z0-9@#$.]+" "$MVS_OUT" 2>/dev/null \
+        | sed -E 's/^(ENTRY|NONVSAM) +-* *//' | sort -u > "$catalog"
+      local checked; checked=$(mktemp)
+      local id target want at exists found
+      while IFS=$'\t' read -r id target want at exists; do
+        [ -n "$id" ] || continue
+        exists=false; grep -qxF -- "$target" "$catalog" && exists=true
+        found=$(_bkp_host_list "$id" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$target" "$want" \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$exists" "$found" >> "$checked"
+        if [ "$exists" = true ]; then
+          _progress note "$id: $target already exists on the host"
+        fi
+      done < "$rows"
+      rm -f "$catalog"
+      mv "$checked" "$rows"
+    fi
+    if [ "$save" = 1 ]; then
+      local plain; plain=$(mktemp)
+      cut -f1-5 "$rows" > "$plain"
+      mirror_backup_plan_save "$plain"
+      rm -f "$plain"
+    fi
     if [ "$JSON" = 1 ]; then
-      printf '{"root":"%s","suffix":"%s","datasets":[' \
-        "$(jesc "$(mirror_rel_root)")" "$(jesc "$dfmt")"
+      printf '{"root":"%s","suffix":"%s","checked":%s,"rows":[' \
+        "$(jesc "$(mirror_rel_root)")" "$(jesc "$dfmt")" \
+        "$([ "$check" = 1 ] && echo true || echo false)"
       local first=1
-      while IFS=$'\t' read -r row_ds row_kind _r _l _b _v; do
-        [ -n "$row_ds" ] || continue
-        row_target="$row_ds.$dfmt"
-        exists=false; grep -qxF -- "$row_target" "$catalog" && exists=true
-        [ $first -eq 1 ] || printf ','; first=0
-        printf '{"id":"%s","kind":"%s","target":"%s","exists":%s}' \
-          "$(jesc "$row_ds")" "$row_kind" "$(jesc "$row_target")" "$exists"
-      done < <(mirror_datasets)
-      printf '],"backups":['
-      first=1
-      local id to at job ok
-      while IFS=$'\t' read -r id to at job ok; do
+      while IFS=$'\t' read -r id target want at exists found; do
         [ -n "$id" ] || continue
         [ $first -eq 1 ] || printf ','; first=0
+        [ "$at" = "-" ] && at=""
+        printf '{"id":"%s","target":"%s","want":%s,"exists":%s,"at":"%s","found":[' \
+          "$(jesc "$id")" "$(jesc "$target")" "${want:-true}" "${exists:-false}" "$at"
+        local ffirst=1 f
+        [ -n "$found" ] && while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          [ $ffirst -eq 1 ] || printf ','; ffirst=0
+          printf '"%s"' "$(jesc "$f")"
+        done <<<"$(printf '%s' "$found" | tr ',' '\n')"
+        printf ']}'
+      done < "$rows"
+      printf '],"backups":['
+      local firstb=1 bid bto bat bjob bok
+      while IFS=$'\t' read -r bid bto bat bjob bok; do
+        [ -n "$bid" ] || continue
+        [ $firstb -eq 1 ] || printf ','; firstb=0
         printf '{"id":"%s","to":"%s","at":"%s","job":"%s","ok":%s}' \
-          "$(jesc "$id")" "$(jesc "$to")" "$at" "$job" "$ok"
+          "$(jesc "$bid")" "$(jesc "$bto")" "$bat" "$bjob" "$bok"
       done < <(mirror_backups)
       printf ']}\n'
     else
-      while IFS=$'\t' read -r row_ds row_kind _r _l _b _v; do
-        [ -n "$row_ds" ] || continue
-        row_target="$row_ds.$dfmt"
-        exists=""; grep -qxF -- "$row_target" "$catalog" && exists=" (exists)"
-        printf '%-32s %-3s -> %s%s\n' "$row_ds" "$row_kind" "$row_target" "$exists"
-      done < <(mirror_datasets)
+      local id target want at exists found
+      while IFS=$'\t' read -r id target want at exists found; do
+        [ -n "$id" ] || continue
+        local tag=" "; [ "$want" = true ] && tag="*"
+        printf '%s %-32s -> %-32s %s\n' "$tag" "$id" "$target" \
+          "$([ "$exists" = true ] && echo 'exists on the host')"
+      done < "$rows"
     fi
-    rm -f "$catalog"
+    rm -f "$rows" "$inc"
     return 0
   fi
 

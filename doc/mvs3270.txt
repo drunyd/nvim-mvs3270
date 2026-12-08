@@ -61,8 +61,11 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsForget [file|id]   drop it from the mirror (local only; MVS is not touched)
 :MvsBackup [ds...]     backup panel: host-side copies of whole datasets (IEBCOPY for
-                       PO, IEBGENER for PS). space pick, n name, s suffix, l history,
-                       r re-check, <CR> submit. Nothing is downloaded or overwritten.
+                       PO, IEBGENER for PS). Starts from local data only - the datasets
+                       with a recorded backup plus the list saved by 'r' - and is empty
+                       otherwise. a add by mask (dataset level), space pick, n name,
+                       s suffix, l history, r check + save, <CR> back up. Nothing is
+                       downloaded or overwritten.
 :MvsTasks              task log: the running command and its stage; x cancels safely.
                        It opens by itself for every command (without taking the cursor),
                        keeps the history, and can be turned off with tasks_open = false

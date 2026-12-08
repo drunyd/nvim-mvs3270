@@ -43,6 +43,7 @@ _mf_mkdir_tmp() {
   : > "$MIRROR_TMP/skipped.tsv"
   : > "$MIRROR_TMP/ignored.tsv"
   : > "$MIRROR_TMP/backups.tsv"
+  : > "$MIRROR_TMP/plan.tsv"
 }
 
 _mf_cleanup_tmp() { [ -n "$MIRROR_TMP" ] && rm -rf "$MIRROR_TMP"; MIRROR_TMP=""; }
@@ -139,6 +140,37 @@ mirror_backups() {
   done < "$MVS_MANIFEST"
 }
 
+# TSV: id <TAB> target <TAB> want <TAB> when <TAB> exists - the "to back up" list the panel
+# keeps, so closing and reopening shows the same datasets (r saves it).
+mirror_backup_plan() {
+  mirror_manifest_exists || return 0
+  local line id target want at exists
+  while IFS= read -r line; do
+    case "$line" in *'"target": '*'"want": '*) ;; *) continue ;; esac
+    id=$(_mf_key "$line" id); target=$(_mf_key "$line" target)
+    at=$(_mf_key "$line" at)
+    want=true;  printf '%s' "$line" | grep -q '"want": false'  && want=false
+    exists=false; printf '%s' "$line" | grep -q '"exists": true' && exists=true
+    [ -n "$id" ] || continue
+    [ -n "$at" ] || at="-"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$target" "$want" "$at" "$exists"
+  done < "$MVS_MANIFEST"
+}
+
+# Replace the saved plan with the given TSV file (id, target, want, at, exists).
+mirror_backup_plan_save() { # <tsv>
+  mirror_manifest_exists || return 1
+  _mf_mkdir_tmp
+  mirror_datasets > "$MIRROR_TMP/datasets.tsv"
+  mirror_files    > "$MIRROR_TMP/files.tsv"
+  mirror_skipped  > "$MIRROR_TMP/skipped.tsv"
+  mirror_ignored  > "$MIRROR_TMP/ignored.tsv"
+  mirror_backups  > "$MIRROR_TMP/backups.tsv"
+  cp "$1" "$MIRROR_TMP/plan.tsv"
+  mirror_manifest_write
+  _mf_cleanup_tmp
+}
+
 # Remember one backup in the manifest (id, target, job, ok). Rewrites the whole file: the
 # sections it does not touch are read back first, so nothing is lost.
 mirror_backup_record() { # <id> <to> <job> <ok>
@@ -149,6 +181,7 @@ mirror_backup_record() { # <id> <to> <job> <ok>
   mirror_skipped  > "$MIRROR_TMP/skipped.tsv"
   mirror_ignored  > "$MIRROR_TMP/ignored.tsv"
   mirror_backups  > "$MIRROR_TMP/backups.tsv"
+  mirror_backup_plan > "$MIRROR_TMP/plan.tsv"
   printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" "${4:-true}" \
     >> "$MIRROR_TMP/backups.tsv"
   mirror_manifest_write
@@ -245,6 +278,17 @@ mirror_manifest_write() { # from MIRROR_TMP/{datasets,files,skipped}.tsv
       printf '    {"id": "%s", "to": "%s", "at": "%s", "job": "%s", "ok": %s}' \
         "$(jesc "$id")" "$(jesc "$to")" "$at" "$job" "${ok:-true}"
     done < "$MIRROR_TMP/backups.tsv"
+    printf '\n  ],\n  "backup_plan": [\n'
+    first=1
+    local target want existsp
+    while IFS=$'\t' read -r id target want at existsp; do
+      [ -n "$id" ] || continue
+      [ $first -eq 1 ] || printf ',\n'
+      first=0
+      [ "$at" = "-" ] && at=""
+      printf '    {"id": "%s", "target": "%s", "want": %s, "at": "%s", "exists": %s}' \
+        "$(jesc "$id")" "$(jesc "$target")" "${want:-true}" "$at" "${existsp:-false}"
+    done < "$MIRROR_TMP/plan.tsv"
     printf '\n  ]\n}\n'
   } > "$tmp" && mv "$tmp" "$MVS_MANIFEST"
   _log_add "manifest: $MVS_MANIFEST"

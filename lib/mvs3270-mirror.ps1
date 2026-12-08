@@ -70,6 +70,7 @@ function Read-MirrorManifest {
         Skipped  = New-Object System.Collections.ArrayList
         Ignored  = New-Object System.Collections.ArrayList
         Backups  = New-Object System.Collections.ArrayList
+        Plan     = New-Object System.Collections.ArrayList
     }
     if (-not (Test-ManifestPresent)) { return $state }
     foreach ($line in (Get-Content -Path $script:M.Manifest -Encoding UTF8)) {
@@ -91,6 +92,12 @@ function Read-MirrorManifest {
                 Member = (Get-JsonField $t 'member'); Kind = (Get-JsonField $t 'kind')
                 Sha = (Get-JsonField $t 'sha256'); Bytes = (Get-JsonNumber $t 'bytes')
                 SyncedAt = (Get-JsonField $t 'synced_at') })
+        } elseif ($t.StartsWith('{"id"') -and $t.Contains('"target": ') -and $t.Contains('"want": ')) {
+            if (-not $state.ContainsKey('Plan')) { $state['Plan'] = New-Object System.Collections.ArrayList }
+            $want = $true;  if ($t -match '"want":\s*false') { $want = $false }
+            $exists = $false; if ($t -match '"exists":\s*true') { $exists = $true }
+            [void]$state.Plan.Add(@{ Id = (Get-JsonField $t 'id'); Target = (Get-JsonField $t 'target')
+                                     Want = $want; At = (Get-JsonField $t 'at'); Exists = $exists })
         } elseif ($t.StartsWith('{"skipped"')) {
             [void]$state.Skipped.Add(@{ Id = (Get-JsonField $t 'skipped'); Reason = (Get-JsonField $t 'reason') })
         } elseif ($t.StartsWith('{"ignored"')) {
@@ -112,6 +119,29 @@ function Read-MirrorBackups {
                    At = (Get-JsonField $line 'at'); Job = (Get-JsonField $line 'job'); Ok = $ok }
     }
     return $out
+}
+
+# the "to back up" list the panel keeps: id, target, want, when, exists
+function Read-BackupPlan {
+    $out = @()
+    if (-not (Test-Path $script:M.Manifest)) { return $out }
+    foreach ($line in (Get-Content -Path $script:M.Manifest -Encoding UTF8)) {
+        if ($line -notmatch '"target": ' -or $line -notmatch '"want": ') { continue }
+        $want = $true;  if ($line -match '"want":\s*false') { $want = $false }
+        $exists = $false; if ($line -match '"exists":\s*true') { $exists = $true }
+        $out += @{ Id = (Get-JsonField $line 'id'); Target = (Get-JsonField $line 'target')
+                   Want = $want; At = (Get-JsonField $line 'at'); Exists = $exists }
+    }
+    return $out
+}
+
+function Save-BackupPlan($rows) {
+    if (-not (Test-Path $script:M.Manifest)) { return }
+    $state = Read-MirrorManifest
+    $list = New-Object System.Collections.ArrayList
+    foreach ($r in $rows) { [void]$list.Add($r) }
+    $state['Plan'] = $list
+    Write-MirrorManifest $state
 }
 
 function Record-Backup([string]$id, [string]$to, [string]$job, [bool]$ok) {
@@ -183,6 +213,19 @@ function Write-MirrorManifest($state) {
         $okText = 'true'; if (-not $b.Ok) { $okText = 'false' }
         $parts += ('    {{"id": "{0}", "to": "{1}", "at": "{2}", "job": "{3}", "ok": {4}}}' -f `
             (ConvertTo-JsonEscape $b.Id), (ConvertTo-JsonEscape $b.To), $b.At, (ConvertTo-JsonEscape $b.Job), $okText)
+    }
+    if ($parts.Count -gt 0) { [void]$sb.AppendLine(($parts -join ",`n")) }
+    [void]$sb.AppendLine('  ],')
+    [void]$sb.AppendLine('  "backup_plan": [')
+
+    $parts = @()
+    if ($state.ContainsKey('Plan')) {
+        foreach ($p in $state.Plan) {
+            $wantText = 'true'; if (-not $p.Want) { $wantText = 'false' }
+            $existText = 'false'; if ($p.Exists) { $existText = 'true' }
+            $parts += ('    {{"id": "{0}", "target": "{1}", "want": {2}, "at": "{3}", "exists": {4}}}' -f `
+                (ConvertTo-JsonEscape $p.Id), (ConvertTo-JsonEscape $p.Target), $wantText, $p.At, $existText)
+        }
     }
     if ($parts.Count -gt 0) { [void]$sb.AppendLine(($parts -join ",`n")) }
     [void]$sb.AppendLine('  ]')
