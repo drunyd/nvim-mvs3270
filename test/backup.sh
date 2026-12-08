@@ -204,15 +204,19 @@ echo "== the panel's list (local, then saved)"
 out=$(run_backup --plan 2>&1)
 check "the plan starts from the manifest (one earlier backup)" 'printf "%s" "$out" | grep -q "HERC01.LOADLIB"'
 out=$(run_backup --plan --save --include 'HERC01.PLAIN.JCL@HERC01.PLAIN.JCL.X1=n' 2>&1)
-[ -n "${BKP_DEBUG:-}" ] && { echo "--- plan output:"; printf '%s\n' "$out"; }
 check "an include can add a dataset with a target"            'printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL.X1"'
-check "an include can un-pick a row"                          'printf "%s" "$out" | grep -qE "^  HERC01[.]PLAIN[.]JCL"'
-check "the plan is saved in the manifest"                     'grep -q "\"target\": \"HERC01.PLAIN.JCL.X1\"" "$MVS_MANIFEST"'
-check "the saved plan keeps the pick state"                   'grep -q "\"want\": false" "$MVS_MANIFEST"'
+check "it is still visible in this session"                   'printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL"'
+check "an un-picked row is NOT saved"                         '! grep -q "HERC01.PLAIN.JCL" "$MVS_MANIFEST"'
 out=$(run_backup --plan 2>&1)
-check "reopening shows the same list"                         'printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL.X1"'
+check "reopening does not show the un-picked row"             '! printf "%s" "$out" | grep -q "HERC01.PLAIN.JCL"'
+
+out=$(run_backup --plan --save --include 'HERC01.SEQ.DATA@HERC01.SEQ.DATA.X1=w' 2>&1)
+check "a picked row is saved"                                 'grep -q "\"target\": \"HERC01.SEQ.DATA.X1\"" "$MVS_MANIFEST"'
+out=$(run_backup --plan 2>&1)
+check "and it comes back after reopening"                     'printf "%s" "$out" | grep -q "HERC01.SEQ.DATA.X1"'
+
 out=$(run_backup --plan --check --save 2>&1)
-check "checking marks the existing target"                    'printf "%s" "$out" | grep -q "^\* HERC01.LOADLIB .*exists"'
+check "checking marks the existing target"                    'printf "%s" "$out" | grep -qE "^\* HERC01.LOADLIB .*exists"'
 check "the check is saved"                                    'grep -q "\"exists\": true" "$MVS_MANIFEST"'
 check "json rows carry the state"                             '( JSON=1 run_backup --plan ) | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"rows\"]; assert any(r[\"id\"]==\"HERC01.LOADLIB\" for r in d[\"rows\"]); assert \"backups\" in d"'
 

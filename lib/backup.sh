@@ -234,8 +234,10 @@ cmd_backup() {
       mv "$checked" "$rows"
     fi
     if [ "$save" = 1 ]; then
+      # only what is picked is remembered: a row added by mask and left un-picked is not part
+      # of the list, so the next :MvsBackup does not show it again
       local plain; plain=$(mktemp)
-      cut -f1-5 "$rows" > "$plain"
+      cut -f1-5 "$rows" | awk -F'\t' '$3 != "false"' > "$plain"
       mirror_backup_plan_save "$plain"
       rm -f "$plain"
     fi

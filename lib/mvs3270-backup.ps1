@@ -198,7 +198,9 @@ function Invoke-Backup([string[]]$items, [string]$suffix, [string]$to, [bool]$dr
             }
             $rows += @{ Id = $id; Target = $target; Want = $want; At = $at; Exists = $exists }
         }
-        if ($save) { Save-BackupPlan $rows }
+        # only what is picked is remembered: a row added by mask and left un-picked is not part
+        # of the list, so the next :MvsBackup does not show it again
+        if ($save) { Save-BackupPlan @($rows | Where-Object { $_.Want }) }
 
         if ($script:Json) {
             $r = @()

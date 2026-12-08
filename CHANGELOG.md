@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.1
+
+- **A row added by mask and left un-picked is not remembered.** `r` (and `<CR>`) save only the
+  picked rows into `"backup_plan"`, so the next `:MvsBackup` shows exactly the datasets you chose
+  to back up — the others come back only when you add them by mask again.
+- `a` skips datasets whose last qualifier already looks like a backup suffix (`D261208`, `D######`):
+  backing up a backup is almost never meant, and it produced doubled names like
+  `…D261208.D261208`.
+
 ## 0.17.0
 
 - **The backup panel starts from local data only**: the datasets that already have a recorded

@@ -739,7 +739,7 @@ is simply empty until there is something to show (or until you add something wit
 | `n` | edit the target for this row — the default is only a suggestion |
 | `s` | change the suffix for the run (default `D%y%m%d`, max 8 chars, `strftime`) |
 | `l` | history of this dataset: the manifest's records *and* a `LISTC` below it, matched against the suffix |
-| `r` | compare the list with the host **and save it** — closing and reopening shows the same rows |
+| `r` | compare the list with the host **and save it** — closing and reopening shows the same rows (only the picked ones are remembered) |
 | `<CR>` | submit one job for the picked rows whose target does not exist yet |
 
 **What `<CR>` does per row**, in the order it decides:

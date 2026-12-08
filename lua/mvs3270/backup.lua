@@ -143,6 +143,17 @@ local function set_suffix(st)
   end)
 end
 
+--- Names that already look like a backup of something (last qualifier matches the suffix
+--- pattern) are not offered as backup sources.
+local function looks_like_backup(st, ds)
+  local last = ds:match("%.([^.]+)$")
+  if not last then return false end
+  local pat = (st.suffix or ""):gsub("%%y", "[0-9][0-9]"):gsub("%%Y", "[0-9][0-9][0-9][0-9]")
+    :gsub("%%m", "[0-9][0-9]"):gsub("%%d", "[0-9][0-9]"):gsub("%%H", "[0-9][0-9]"):gsub("%%M", "[0-9][0-9]")
+  pat = pat:gsub("(%W)", "%%%1")
+  return last:match("^" .. pat .. "$") ~= nil or last:match("^D[0-9]+$") ~= nil
+end
+
 --- a: add datasets by mask (dataset level only - a backup is a whole dataset)
 local function add_datasets(st)
   local mask = mvs.config.mask or (mvs.config.user .. ".*")
@@ -153,14 +164,20 @@ local function add_datasets(st)
       local list = res.datasets or res
       local known = {}
       for _, r in ipairs(st.rows) do known[r.id] = true end
-      local added = 0
+      local added, skipped_backups = 0, 0
       for _, d in ipairs(list) do
-        if d.name and not known[d.name] then
+        if d.name and not known[d.name] and looks_like_backup(st, d.name) then
+          skipped_backups = skipped_backups + 1
+        elseif d.name and not known[d.name] then
           table.insert(st.rows, { id = d.name, kind = "PO", want = true, target = default_target(st, d.name) })
           added = added + 1
         end
       end
-      vim.notify(("added %d dataset(s) - press r to check and save"):format(added))
+      local msg = ("added %d dataset(s) - press r to check and save"):format(added)
+      if skipped_backups > 0 then
+        msg = msg .. (", %d skipped (already look like backups)"):format(skipped_backups)
+      end
+      vim.notify(msg)
       render(st)
     end)
   end)
