@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.3
+
+- **Fixed: the `*` mark could not be turned off.** The toggle read
+  `st.want[name] = (st.want[name] == true) and false or true` — in Lua `false or true` is `true`,
+  so it always re-picked the row. In the picker (`a` in `:MvsStage`, `:MvsExport`), `<Space>` and
+  `t` looked dead: every dataset stayed `*`.
+- The picker's footer now explains the marks: `* picked (whole dataset)  - some members  space: not
+  picked  t: toggle`.
+- **`t` is a second toggle**, for configs where `<Space>` is the leader key, and the keys are
+  re-asserted on each redraw so a plugin mapping cannot silently take `<Space>` away.
+- The floating window is resized with `vim.schedule` (resizing a float recreates the window and
+  used to swallow keys typed in one burst, e.g. `<Space><Space>`).
+
 ## 0.14.2
 
 - **Fixed: the mask picker said "(nothing matches)" for every mask.** `mvs list --json` is a bare

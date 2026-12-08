@@ -177,6 +177,7 @@ function M.pick(opts, on_done)
   local order = {}          -- dataset names, in listing order
   local info = {}           -- name -> row
   local buf, win
+  local rebind              -- set below: re-applies the keys after every redraw
 
   local function filtered(list)
     local f = st.filter
@@ -238,11 +239,18 @@ function M.pick(opts, on_done)
       title = (" %s — %s  (space, a all, x none, h back, / filter, <CR> ok, q cancel) ")
         :format(opts.title or "select", st.ds)
     end
-    vim.api.nvim_win_set_config(win, { relative = "editor",
-      width = math.min(math.max(#lines[1] or 40, 60), vim.o.columns - 4),
-      height = math.min(#lines, 20),
-      row = 3, col = math.floor((vim.o.columns - math.min(math.max(#lines[1] or 40, 60), vim.o.columns - 4)) / 2),
-      style = "minimal", border = "rounded", title = title })
+    -- Resizing a float goes through set_config, which recreates the window. Done inline it
+    -- swallows any keys still in the typeahead ("<Space><Space>" lost the second one), so it is
+    -- deferred: the keys are handled first, the window resizes right after.
+    local width = math.min(math.max(#lines[1] or 40, 60), vim.o.columns - 4)
+    local height = math.min(#lines, 20)
+    vim.schedule(function()
+      if not (win and vim.api.nvim_win_is_valid(win)) then return end
+      pcall(vim.api.nvim_win_set_config, win, { relative = "editor",
+        width = width, height = height, row = 3,
+        col = math.floor((vim.o.columns - width) / 2),
+        style = "minimal", border = "rounded", title = title })
+    end)
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
@@ -274,7 +282,9 @@ function M.pick(opts, on_done)
     local name = current()
     if not name then return end
     if st.level == 1 then
-      st.want[name] = (st.want[name] == true) and false or true
+      -- not `(x == true) and false or true`: in Lua `false or true` is true, so un-picking
+      -- would never happen (the mark stayed `*` forever)
+      if st.want[name] == true then st.want[name] = false else st.want[name] = true end
       if st.want[name] == true then st.rejected[name] = nil end
     else
       local m = name
@@ -358,22 +368,30 @@ function M.pick(opts, on_done)
     relative = "editor", width = math.min(width, vim.o.columns - 4), height = height,
     row = 3, col = math.floor((vim.o.columns - math.min(width, vim.o.columns - 4)) / 2),
     style = "minimal", border = "rounded", title = " " .. (opts.title or "select") .. " ",
+    footer = " * picked (whole dataset)   - some members   space: not picked   t: toggle ",
   })
   vim.bo[buf].filetype = "mvsselect"
   vim.bo[buf].modifiable = false
 
-  local keymap = function(lhs, fn)
-    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true })
+  --- (Re)apply the keys.  Called from render() as well: a plugin that maps <Space> (a leader
+  --- key, which-key, ...) after us would otherwise silently take the toggle away.
+  local function bind()
+    local keymap = function(lhs, fn)
+      vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true })
+    end
+    keymap("<Space>", toggle)
+    keymap("t", toggle)                  -- works even when <Space> is somebody's leader
+    keymap("a", function() set_all(true) end)
+    keymap("x", function() set_all(false) end)
+    keymap("l", drill)
+    keymap("h", back)
+    keymap("/", ask_filter)
+    keymap("<CR>", function() close(result_of(st, order)) end)
+    keymap("q", function() close(nil) end)
+    keymap("<Esc>", function() close(nil) end)
   end
-  keymap("<Space>", toggle)
-  keymap("a", function() set_all(true) end)
-  keymap("x", function() set_all(false) end)
-  keymap("l", drill)
-  keymap("h", back)
-  keymap("/", ask_filter)
-  keymap("<CR>", function() close(result_of(st, order)) end)
-  keymap("q", function() close(nil) end)
-  keymap("<Esc>", function() close(nil) end)
+  bind()
+  rebind = bind
   vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = function() close(nil) end })
 
   opts.datasets(function(rows, err)

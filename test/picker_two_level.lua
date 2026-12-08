@@ -71,6 +71,37 @@ check("clearing inside the dataset un-selects only that dataset",
 r = drive("xjj<Space>l<CR>")
 check("l on a sequential dataset stays on the list", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
 
+-- `t` is a second toggle, for a config where <Space> is somebody's leader key
+r = drive("xt<CR>")
+check("t picks the row under the cursor", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.JCL")
+r = drive("x<Space><Space><CR>")
+check("<Space> twice un-picks it again", r ~= nil and #r.ids == 0)
+r = drive("xtt<CR>")
+check("t twice un-picks it again", r ~= nil and #r.ids == 0)
+r = drive("xt<CR>")
+check("t picks after x", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.JCL")
+
+-- the legend explains the marks
+local found = nil
+picker.pick({ title = "legend", datasets = function(cb) cb(DATASETS, nil) end,
+  members = function(ds, cb) cb({}, nil) end }, function() end)
+vim.wait(2000, function() return picker_win() ~= nil end, 20)
+local w = picker_win()
+if w then
+  local cfg = vim.api.nvim_win_get_config(w)
+  local function flatten(t, out)
+    out = out or {}
+    if type(t) == "string" then table.insert(out, t)
+    elseif type(t) == "table" then for _, v in pairs(t) do flatten(v, out) end end
+    return out
+  end
+  found = table.concat(flatten(cfg.footer), " ")
+  vim.api.nvim_set_current_win(w)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "x", false)
+  vim.wait(2000, function() return picker_win() == nil end, 20)
+end
+check("the footer explains * / - / space", found ~= nil and found:find("picked", 1, true) ~= nil)
+
 -- cancel
 r = drive("q")
 check("q cancels", r == nil)
