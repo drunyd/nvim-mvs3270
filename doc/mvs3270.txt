@@ -56,6 +56,8 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsExport [mask]      mirror datasets into the project folder; picker, all preselected
 :MvsStatus             which mirrored files are modified/new/missing
 :MvsSync               push changed files back (picker; :MvsSync! forces conflicts)
+:MvsPush [!]           save this buffer and push it (nothing to do when the host
+                       already matches); ! ignores a changed host copy
 :MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsForget [file|id]   drop it from the mirror (local only; MVS is not touched)
 :MvsTasks              task log: the running command and its stage; x cancels safely.
@@ -88,9 +90,15 @@ a sequential dataset becomes a file. `.mvs-mirror.json` in that folder records
 the sha256 and DCB attributes of every file; it is regenerable and should not
 be committed.
 
-Saving a file inside the mirror with `:w` uploads it again (conflict-guarded;
-set `mirror_autosave = false` to require :MvsPut). `:MvsSync` pushes every
-changed file in one session.
+Saving with `:w` is local only. Pushing is explicit:
+
+    :MvsPush     save this buffer, then push that file (conflict-guarded). When
+                 the manifest says the host copy already has this content it
+                 says "already in sync" and transfers nothing.
+    :MvsPush!    the same, ignoring a host copy that changed since the export.
+    :MvsSync     push several changed files in one session (picker).
+
+`mirror_autosave = true` brings the old behaviour back: `:w` pushes.
 
 Picker keys (also used by :MvsSync):
     <Space>   toggle the row (on a dataset: all its members)
@@ -129,7 +137,7 @@ that is not the address:
 
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
-    mirror_autosave     = true     :w pushes the file back
+    mirror_autosave     = false    opt in: :w pushes the file back
     mirror_check_remote = false    also compare hashes with the host
     filetype_detect     = true     set the filetype of mirrored files
     login_script        = ...      a login script (docs/LOGIN.md)

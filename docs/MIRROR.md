@@ -173,7 +173,10 @@ verified), or a single IDCAMS `LISTCAT` job. Not needed for v1.
 ## Decisions (locked)
 
 1. **Mirror root**: configurable subfolder, default `mvs/` (`mirror_root = "mvs"`).
-2. **Auto-save**: `:w` on a mirrored file uploads; `mirror_autosave = true` (default), off = `:MvsPut` only.
+2. **Auto-save (opt in)**: `mirror_autosave = true` makes `:w` on a mirrored file upload it. The
+   default is `false`: saving is local, and pushing is explicit — `:MvsPush` (`<leader>mp`, or
+   `:MvsPush!` to force), which saves the buffer first and skips the transfer when the manifest
+   says the host copy is already identical.
 3. **Overwrite on export**: overwrite when the local file differs, keeping a local backup.
 4. **Binary members**: skip and record as skipped in the manifest.
 5. **Manifest**: gitignored (`mvs/.mvs-mirror.json`), regenerable.
@@ -196,7 +199,7 @@ file (no second config file):
 
 ```ini
 mirror_root      = mvs      # where datasets are mirrored
-mirror_autosave  = true     # :w on a mirrored file uploads
+mirror_autosave  = false    # opt in: :w on a mirrored file uploads
 mirror_check_remote = false # per-file remote hash on :MvsSync (--remote equivalent)
 ```
 

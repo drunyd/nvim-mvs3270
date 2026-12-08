@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0
+
+- **`mirror_autosave` is now `false` by default.** Saving is local; pushing is explicit. Set
+  `mirror_autosave = true` to get the old "` :w` pushes the file back" behaviour.
+- **`:MvsPush` (`<leader>mp`)** — saves the buffer, then pushes that one file (two-phase, guarded
+  by the manifest hash). When the manifest says the host copy already has exactly this content it
+  says `"<id> is already in sync with the host - nothing pushed"` and transfers nothing.
+  **`:MvsPush!`** (`<leader>mP`) does the same, ignoring a host copy that changed since the export.
+- `mvs which --json` now carries `"sha"` (the hash the manifest recorded), which is what both
+  "already in sync" and the put guard use. Both CLIs.
+- Our own save inside `:MvsPush` does not trigger the autosave hook.
+- Test `test/push.lua` (9 assertions): saved first, in-sync skipped, change pushed, `--force`
+  passed, a file outside the mirror refused.
+
 ## 0.14.4
 
 - **Fixed: toggling in the picker jumped to the top of the list**, which made `<Space>` look like

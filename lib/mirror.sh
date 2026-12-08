@@ -484,7 +484,7 @@ which_resolve() { # which_resolve <path>; sets WHICH_* (returns 2 or 3 on failur
   return 0
 }
 
-which_clear() { WHICH_ID=""; WHICH_DS=""; WHICH_MEMBER=""; WHICH_KIND=""; WHICH_TRACKED=true; WHICH_ERR=""; }
+which_clear() { WHICH_ID=""; WHICH_DS=""; WHICH_MEMBER=""; WHICH_KIND=""; WHICH_TRACKED=true; WHICH_ERR=""; WHICH_SHA=""; }
 
 cmd_which() {
   local path="" to=""
@@ -501,9 +501,12 @@ cmd_which() {
   mirror_need_manifest
   which_resolve "$path" || { echo "which: ${WHICH_ERR:-cannot resolve $path}" >&2; exit 3; }
   if [ "$JSON" = 1 ]; then
-    printf '{"id":"%s","ds":"%s","member":"%s","kind":"%s","tracked":%s}\n' \
+    # the sha the manifest recorded for it: the guard for a put, and what "already in sync" means
+    WHICH_SHA=$(mirror_lookup "$WHICH_ID" 2>/dev/null | cut -f5)
+    [ "$WHICH_SHA" = "-" ] && WHICH_SHA=""
+    printf '{"id":"%s","ds":"%s","member":"%s","kind":"%s","tracked":%s,"sha":"%s"}\n' \
       "$(jesc "$WHICH_ID")" "$(jesc "$WHICH_DS")" "$(jesc "$WHICH_MEMBER")" \
-      "$WHICH_KIND" "$WHICH_TRACKED"
+      "$WHICH_KIND" "$WHICH_TRACKED" "$(jesc "$WHICH_SHA")"
   else
     printf '%s  %s\n' "$WHICH_ID" "$([ "$WHICH_TRACKED" = true ] && echo tracked || echo new)"
   fi

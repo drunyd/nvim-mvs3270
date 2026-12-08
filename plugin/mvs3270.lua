@@ -100,6 +100,10 @@ vim.api.nvim_create_user_command("MvsSync", function(opts)
   ensure_setup().sync_flow({ force = opts.bang })
 end, { bang = true, desc = "Pick changed files and push them back (:MvsSync! forces conflicts)" })
 
+vim.api.nvim_create_user_command("MvsPush", function(opts)
+  ensure_setup().push_buffer(0, { force = opts.bang })
+end, { bang = true, desc = "Save this buffer and push it to MVS (:MvsPush! forces a changed host copy)" })
+
 vim.api.nvim_create_user_command("MvsPut", function(opts)
   local path = opts.args ~= "" and opts.args or vim.api.nvim_buf_get_name(0)
   if path == "" then

@@ -285,7 +285,11 @@ function Resolve-MirrorPath([string]$path) {
         $isPds = $false
         foreach ($d in $state.Datasets) { if ($d.Name -eq $ds -and $d.Kind -eq 'PO') { $isPds = $true } }
         if (-not $isPds) { return @{ Error = ("dataset {0} is not in the mirror manifest" -f $ds); Code = 3 } }
-        return @{ Id = ($ds + '/' + $member); Ds = $ds; Member = $member; Kind = 'MEM'; Tracked = $false }
+        $sha = ''
+        $fresh = Read-MirrorManifest
+        $rec = $fresh.Files | Where-Object { $_.Id -eq ($ds + '/' + $member) } | Select-Object -First 1
+        if ($rec) { $sha = [string]$rec.Sha }
+        return @{ Id = ($ds + '/' + $member); Ds = $ds; Member = $member; Kind = 'MEM'; Tracked = [bool]$rec; Sha = $sha }
     }
     return @{ Error = ("{0} is not part of the mirror manifest" -f $path); Code = 3 }
 }
@@ -295,9 +299,18 @@ function Invoke-Which([string]$path, [string]$to) {
     Assert-Manifest
     $r = Resolve-MirrorPath $path
     if ($r.Error) { Emit-Error ('which: ' + $r.Error) 3 }
+    $sha = ''
+    if ($r.ContainsKey('Sha')) { $sha = $r.Sha }
+    if (-not $sha) {
+        # the hash the manifest recorded: the guard for a put, and what "in sync" means
+        $state = Read-MirrorManifest
+        $rec = $state.Files | Where-Object { $_.Id -eq $r.Id } | Select-Object -First 1
+        if ($rec) { $sha = [string]$rec.Sha }
+    }
     if ($script:Json) {
         Write-Output (ConvertTo-JsonCompact ([ordered]@{
-            id = $r.Id; ds = $r.Ds; member = $r.Member; kind = $r.Kind; tracked = [bool]$r.Tracked }))
+            id = $r.Id; ds = $r.Ds; member = $r.Member; kind = $r.Kind; tracked = [bool]$r.Tracked
+            sha = $sha }))
     } else {
         $tag = 'new'; if ($r.Tracked) { $tag = 'tracked' }
         Write-Output ('{0}  {1}' -f $r.Id, $tag)

@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.14.4"
+M.version = "0.15.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -807,6 +807,54 @@ function M.forget_flow(target)
   end)
 end
 
+--- Buffer -> file -> host, in one step (:MvsPush, <leader>mp).
+--- Writes the buffer first, then pushes it.  When the manifest says the host copy already has
+--- exactly this content there is nothing to transfer, so it just says so.  opts.force skips the
+--- conflict guard (the host may have changed since the last export).
+function M.push_buffer(buf, opts)
+  opts = opts or {}
+  if buf == nil or buf == 0 then buf = vim.api.nvim_get_current_buf() end
+  local path = vim.api.nvim_buf_get_name(buf)
+  if path == "" then
+    return notify("no file in this buffer - save it inside the mirror first", vim.log.levels.ERROR)
+  end
+  path = vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+  if vim.fn.filereadable(path) ~= 1 then
+    return notify(("%s is not a file on disk yet"):format(path), vim.log.levels.ERROR)
+  end
+  if not M.mirror_root_of(path) then
+    return notify(("%s is not inside a mirror (mirror_root = %s)")
+      :format(path, M.mirror_dir()), vim.log.levels.ERROR)
+  end
+
+  -- save first, and keep the autosave hook from pushing the same thing twice
+  local wrote = false
+  if vim.bo[buf].modified then
+    M._suppress_autosave = true
+    local ok, err = pcall(function() vim.api.nvim_buf_call(buf, function() vim.cmd("write") end) end)
+    M._suppress_autosave = false
+    if not ok then
+      return notify(("write failed: %s"):format(tostring(err):match("^[^\n]*")), vim.log.levels.ERROR)
+    end
+    wrote = true
+  end
+
+  M.which(path, function(res, err)
+    if not res then
+      return notify(("which failed: %s"):format(err or "?"), vim.log.levels.ERROR)
+    end
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, true)
+    local mine = M.hash(lines)
+    if not opts.force and res.sha and res.sha ~= "" and res.sha == mine then
+      notify(("%s is already in sync with the host%s - nothing pushed")
+        :format(res.id, wrote and " (saved)" or ""))
+      M.with_task(("push %s"):format(res.id), function(done) done("already in sync", true) end)
+      return
+    end
+    M.put_file(path, { force = opts.force })
+  end)
+end
+
 --- :MvsPut - push the current file (used by hand, and by the save hook).
 function M.put_file(path, opts)
   opts = opts or {}
@@ -869,6 +917,7 @@ function M.setup_autosave()
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = grp,
     callback = function(args)
+      if M._suppress_autosave then return end
       local name = vim.api.nvim_buf_get_name(args.buf)
       if name == "" or vim.fn.filereadable(name) ~= 1 then return end
       if not M.mirror_root_of(name) then return end

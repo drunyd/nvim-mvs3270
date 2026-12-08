@@ -38,7 +38,7 @@ M.defaults = {
   mask = nil,
   -- project mirror (PDS -> folder, members -> files, SEQ -> file)
   mirror_root = "mvs",       -- relative to the project directory
-  mirror_autosave = true,    -- :w on a mirrored file pushes it back to MVS
+  mirror_autosave = false,   -- opt in: :w on a mirrored file pushes it back to MVS
   mirror_check_remote = false,
   filetype_detect = true,    -- set the filetype of mirrored files from the dataset name
   filetypes = nil,           -- extra map: { JCL = "jcl", MYPROC = "jcl" }

@@ -111,8 +111,10 @@ name — and only because you chose the key:
   keys = {
     { "<leader>ml", "<cmd>MvsList<cr>",   desc = "MVS: list datasets" },
     { "<leader>mg", "<cmd>MvsExport<cr>", desc = "MVS: bulk get" },
-    { "<leader>mp", "<cmd>MvsSync<cr>",   desc = "MVS: push changes" },
-    { "<leader>mU", "<cmd>MvsStage<cr>",  desc = "MVS: stage panel" },
+    { "<leader>mp", "<cmd>MvsPush<cr>",   desc = "MVS: save + push this file" },
+    { "<leader>mP", "<cmd>MvsPush!<cr>",  desc = "MVS: save + force push" },
+    { "<leader>mS", "<cmd>MvsSync<cr>",   desc = "MVS: push changes (picker)" },
+    { "<leader>ms", "<cmd>MvsStage<cr>",  desc = "MVS: stage panel" },
     { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
   },
 }
@@ -223,7 +225,7 @@ backup    = true            # keep the host version before overwriting
 
 # --- project mirror (bulk get / put) ------------------------------------
 mirror_root         = mvs   # folder that holds the mirror
-mirror_autosave     = true  # :w on a mirrored file pushes it back
+mirror_autosave     = false # opt in: :w on a mirrored file would push it back
 mirror_check_remote = false # also compare hashes with the host on :MvsSync
 filetype_detect     = true  # give mirrored files a filetype from the dataset name
 
@@ -501,7 +503,9 @@ download time and prints `modified` / `new` / `missing` / `clean` in a scratch b
 
 | how | what it pushes |
 |---|---|
-| `:w` on a file in the mirror | that one file, immediately (`mirror_autosave = true`, the default) |
+| `:MvsPush` (`<leader>mp`) | save the buffer, then push that one file — and say "already in sync" instead of pushing nothing useful |
+| `:MvsPush!` (`<leader>mP`) | the same, ignoring a changed host copy |
+| `:w` on a file in the mirror | only when you opt in with `mirror_autosave = true` |
 | `:MvsPut [file]` | that one file (useful with autosave off) |
 | `:MvsSync` | picker over the **changed** files only, all selected → push the selection |
 | `:MvsSync!` / `:MvsPut!` | same, ignoring a conflict (host copy changed) |
@@ -779,7 +783,8 @@ is the authoritative answer and it never goes stale; the table below is just ori
 | `:MvsExport [mask]` | bulk get: pick datasets (`l` = into a PDS), download into the mirror |
 | `:MvsStatus` | local mirror vs manifest (modified / new / missing / clean) |
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
-| `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
+| `:MvsPush` / `:MvsPush!` | save this buffer, then push it (nothing to do if the host already matches) |
+| `:MvsPut [file]` / `:MvsPut!` | push one mirrored file without saving anything |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsStage` | stage panel: the plan from your folder, `r` checks the host, one `<CR>` to push |
 | `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
@@ -803,11 +808,12 @@ vim.keymap.set("n", "<leader>mw", "<cmd>MvsWrite<cr>",  { desc = "MVS: write mem
 vim.keymap.set("n", "<leader>mD", "<cmd>MvsDiff<cr>",   { desc = "MVS: diff vs host" })
 
 vim.keymap.set("n", "<leader>mg", "<cmd>MvsExport<cr>", { desc = "MVS: bulk get" })
-vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local status" })
-vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
+vim.keymap.set("n", "<leader>mS", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put (picker)" })
+vim.keymap.set("n", "<leader>mp", "<cmd>MvsPush<cr>",   { desc = "MVS: save + push this file" })
+vim.keymap.set("n", "<leader>mP", "<cmd>MvsPush!<cr>",  { desc = "MVS: save + force push" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
-vim.keymap.set("n", "<leader>mU", "<cmd>MvsStage<cr>", { desc = "MVS: stage panel" })
+vim.keymap.set("n", "<leader>ms", "<cmd>MvsStage<cr>", { desc = "MVS: stage panel" })
 vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
 vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
 vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })
