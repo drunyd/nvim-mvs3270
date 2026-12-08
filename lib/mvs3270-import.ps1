@@ -258,6 +258,26 @@ function Complete-ImportRowsHost($rows, $map) {
     return $rows
 }
 
+# The panel has to open instantly and without a session, so the plan can be built from the folder
+# and the manifest alone; `stage --check` adds what only the host knows.
+function Get-DatasetStateText([string]$state) {
+    if (-not $state -or $state -eq '-') { return 'host?' }
+    return $state
+}
+
+function Complete-ImportRowsLocalOnly($rows, $map) {
+    foreach ($r in $rows) {
+        if (-not $r.Ds) { $r.DatasetState = '-'; $r.Dcb = ''; continue }
+        $kind = 'PO'; if ($r.Kind -eq 'PS') { $kind = 'PS' }
+        $dcb = $null
+        if ($map -and $map.Dcbs.ContainsKey($r.Ds)) { $dcb = $map.Dcbs[$r.Ds] }
+        if (-not $dcb) { $dcb = Get-DefaultDcb $r.Ds $kind }
+        $r.DatasetState = '-'
+        if (-not $r.Dcb) { $r.Dcb = $dcb }
+    }
+    return $rows
+}
+
 function ConvertTo-ImportId([string]$value) {
     # DS(MEMBER) is what the plan displays; DS/MEMBER is what --select takes
     if ($value -match '^(.+)\((.+)\)$') { return ($Matches[1] + '/' + $Matches[2]) }
@@ -278,20 +298,26 @@ function Test-ImportSelected($r, [string]$select, [string]$exclude) {
     return $false
 }
 
-function Get-ImportPlan([string]$root, [string]$select, [string]$exclude) {
+function Get-ImportPlan([string]$root, [string]$select, [string]$exclude, [switch]$NoHost) {
     $rows, $hold, $map = Get-ImportRows $root
     $rows = Complete-ImportRowsLocal $rows $hold $root
-    $rows = Complete-ImportRowsHost $rows $map
+    if ($NoHost) { $rows = Complete-ImportRowsLocalOnly $rows $map }
+    else { $rows = Complete-ImportRowsHost $rows $map }
     return $rows, $map
 }
 
 # ------------------------------------------------------------------ stage
-function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
+function Invoke-Stage([string]$select, [string]$exclude, [string]$to, [bool]$check) {
     if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }
     $root = $script:M.Root
-    Require-Password
-    Start-Logon
-    $rows, $map = Get-ImportPlan $root $select $exclude
+    if ($check) {
+        Require-Password
+        Start-Logon
+        $rows, $map = Get-ImportPlan $root $select $exclude
+    } else {
+        # no session: the plan comes from the folder and the manifest
+        $rows, $map = Get-ImportPlan $root $select $exclude -NoHost
+    }
 
     $nUp = 0; $nHeld = 0; $nSynced = 0; $nBlocked = 0; $nCreate = 0
     $createSeen = @{}
@@ -337,8 +363,8 @@ function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
         if ($r.Ds) { $target = $r.Ds; if ($r.Member) { $target = ('{0}({1})' -f $r.Ds, $r.Member) } }
         $extra = ''
         switch ($r.State) {
-            'upload'   { $extra = ('-> {0} {1}' -f $r.DatasetState, $r.Dcb) }
-            'modified' { $extra = ('-> modified, {0} {1}' -f $r.DatasetState, $r.Dcb) }
+            'upload'   { $extra = ('-> {0} {1}' -f (Get-DatasetStateText $r.DatasetState), $r.Dcb) }
+            'modified' { $extra = ('-> modified, {0} {1}' -f (Get-DatasetStateText $r.DatasetState), $r.Dcb) }
             'held'     { $extra = 'held' }
             'ignored'  { $extra = ('ignored - ' + $r.Note) }
             'synced'   { $extra = 'synced' }
@@ -351,14 +377,30 @@ function Invoke-Stage([string]$select, [string]$exclude, [string]$to) {
         Write-Output ('{0} {1,-40} {2,-32} {3}' -f $mark, $r.Local, $target, $extra)
     }
     Write-Output ''
-    Write-Output ('  {0} to upload ({1} dataset(s) to create), {2} held, {3} synced, {4} blocked' -f `
-        $nUp, $nCreate, $nHeld, $nSynced, $nBlocked)
+    if ($check) {
+        Write-Output ('  {0} to upload ({1} dataset(s) to create), {2} held, {3} synced, {4} blocked' -f `
+            $nUp, $nCreate, $nHeld, $nSynced, $nBlocked)
+    } else {
+        Write-Output ('  {0} to upload, {1} held, {2} synced, {3} blocked - host not checked (--check)' -f `
+            $nUp, $nHeld, $nSynced, $nBlocked)
+    }
 }
 
 # ------------------------------------------------------------------ upload
 function Invoke-Upload([string]$select, [string]$exclude, [string]$to, [bool]$dryRun, [bool]$force) {
     if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }
     $root = $script:M.Root
+
+    # nothing to do is decided from the folder: no session, no logon, no host traffic
+    $probe, $null = Get-ImportPlan $root $select $exclude -NoHost
+    $todo = @($probe | Where-Object { (Test-ImportSelected $_ $select $exclude) -and
+                                      ($_.State -eq 'upload' -or $_.State -eq 'modified') })
+    if ($todo.Count -eq 0) {
+        if ($script:Json) { Write-Output '{"uploaded":0,"failed":0,"created":0,"skipped":0}' }
+        else { Write-Output 'nothing to upload' }
+        return
+    }
+
     Require-Password
     Start-Logon
     $rows, $map = Get-ImportPlan $root $select $exclude

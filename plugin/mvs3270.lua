@@ -114,10 +114,10 @@ vim.api.nvim_create_user_command("MvsForget", function(opts)
 end, { nargs = "?", complete = "file",
        desc = "Drop a file/dataset from the mirror (local only, not deleted on MVS)" })
 
-vim.api.nvim_create_user_command("MvsUpload", function()
+vim.api.nvim_create_user_command("MvsStage", function()
   ensure_setup()
-  require("mvs3270.upload").open()
-end, { desc = "Upload panel: the plan for the mirror folder, hold/map/upload" })
+  require("mvs3270.stage").open()
+end, { desc = "Stage panel: the plan for the mirror folder (local, 'r' checks the host, <CR> uploads)" })
 
 vim.api.nvim_create_user_command("MvsTasks", function()
   ensure_setup()

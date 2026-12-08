@@ -42,7 +42,8 @@ function New-FakePds([string]$ds, [string[]]$members) {
 function Invoke-Action([string]$a) { return @() }
 function Get-Screen { return '' }
 function Wait-Pattern([string]$p, [int]$t = 1000) { return $true }
-function Start-Logon { }
+$script:Logins = 0
+function Start-Logon { $script:Logins++ }
 function Stop-Logon { }
 function Require-Password { }
 function Enter-Ready { }
@@ -147,7 +148,7 @@ Set-Content -Path (Join-Path $root 'notes.txt') -Value 'not for mvs'
 Set-Content -Path (Join-Path $root 'HERC01.LOAD.CNTL') -Value '//SEQ'
 
 Write-Output '== stage: the plan'
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'new PDS member is to upload'      ($out -match '\[x\] HERC01.NEW.JCL/HELLO')
 Check 'existing dataset marked exists'   ($out -match 'HERC01.EXIST.JCL/NEWMEM\s.*exists')
 Check 'new dataset to be created'        ($out -match 'HERC01.NEW.JCL/HELLO\s.*create FB 80 3120')
@@ -163,21 +164,28 @@ Check 'summary counts'                   ($out -match '6 to upload \(3 dataset\(
 
 Write-Output '== .mvs-hold / .mvs-map'
 Set-Content -Path (Join-Path $root '.mvs-hold') -Value "HERC01.NEW.COBOL`nHERC01.NEW.JCL/TWO"
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'held member shows [ ]'            ($out -match '\[ \] HERC01.NEW.JCL/TWO')
 Check 'held dataset parks its members'   ($out -match '\[ \] HERC01.NEW.COBOL/MAIN')
 Remove-Item -Force (Join-Path $root '.mvs-hold')
 Set-Content -Path (Join-Path $root '.mvs-map') -Value "install/hello.jcl = HERC01.INST.JCL(HELLO)`ndcb HERC01.INST.JCL = FB 80 3120 DIR 20 TRACKS(10,10)"
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'mapped row is uploadable'         ($out -match '\[x\] install/hello.jcl\s+HERC01.INST.JCL\(HELLO\)')
 Check 'mapped DCB is used'               ($out -match 'create FB 80 3120 DIR 20 TRACKS\(10,10\)')
 Remove-Item -Force (Join-Path $root '.mvs-map')
 
 Write-Output '== collisions'
 Set-Content -Path (Join-Path $root '.mvs-map') -Value 'install/hello.jcl = HERC01.NEW.JCL(HELLO)'
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'both rows are collisions'         (($out -match '\[?\] HERC01.NEW.JCL/HELLO.*collision') -and ($out -match '\[?\] install/hello.jcl.*collision'))
 Remove-Item -Force (Join-Path $root '.mvs-map')
+
+Write-Output '== stage reads the folder alone'
+$script:Logins = 0
+$alone = (Invoke-Stage '' '' '' $false) -join "`n"
+Check 'stage without --check opens no session' ($script:Logins -eq 0)
+Check 'and says the host was not checked' ($alone -match 'host not checked')
+Check 'unknown host facts read as host?' ($alone -match 'host\?')
 
 Write-Output '== upload'
 Remove-Item -Force (Join-Path $testDir 'alloc.log') -ErrorAction SilentlyContinue
@@ -199,25 +207,25 @@ Check 'manifest has the created dataset' ((Get-Content (Join-Path $root '.mvs-mi
 Write-Output '== re-run uploads nothing'
 $out = (Invoke-Upload '' '' '' $false $false) -join "`n"
 Check 'second upload finds nothing'      ($out -match 'nothing to upload')
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'everything is synced now'         ($out -match '0 to upload .*6 synced')
 
 Write-Output '== an edited file shows as modified'
 Set-Content -Path (Join-Path $root 'HERC01.NEW.JCL/HELLO') -Value '//HELLO JOB EDITED'
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'modified row is marked'           ($out -match '\[x\] HERC01.NEW.JCL/HELLO.*modified')
 
 Write-Output '== a dataset deleted on the host makes its files uploadable again'
 Remove-Item -Recurse -Force (Join-Path $fake 'HERC01.LOAD.CNTL')
 Remove-Item -Force (Join-Path $fake 'HERC01.LOAD.CNTL.attrs')
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'dataset gone -> upload again'     ($out -match '\[x\] HERC01.LOAD.CNTL.*create')
 
 Write-Output '== a forgotten dataset is not uploadable'
 Invoke-MirrorForget @('HERC01.NEW.COBOL') $false $true $false | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root 'HERC01.NEW.COBOL') -Force | Out-Null
 Set-Content -Path (Join-Path $root 'HERC01.NEW.COBOL/MAIN') -Value '       IDENTIFICATION DIVISION.'
-$out = (Invoke-Stage '' '' '') -join "`n"
+$out = (Invoke-Stage '' '' '' $true) -join "`n"
 Check 'shows as ignored'                 ($out -match '\[ \] HERC01.NEW.COBOL/MAIN.*ignored')
 $out = (Invoke-Upload '' '' '' $true $false) -join "`n"
 Check 'not in the work list'             (-not ($out -match 'COBOL/MAIN'))

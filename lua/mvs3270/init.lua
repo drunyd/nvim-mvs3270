@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.13.8"
+M.version = "0.14.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -246,9 +246,14 @@ M.list = with_pass(function(prefix, cb)
 end)
 
 M.members = with_pass(function(ds, cb)
-  cli.run({ "members", ds }, {}, function(res, err, code)
-    if not res then return cb(nil, err, code) end
-    cb(res, nil, 0)
+  cli.run({ "members", ds }, { json = false }, function(out, err, code)
+    if not out then return cb(nil, err, code) end
+    local names = {}
+    for line in tostring(out):gmatch("[^\r\n]+") do
+      line = vim.trim(line)
+      if line ~= "" and line:sub(1, 1) ~= "(" then table.insert(names, line) end
+    end
+    cb(names, nil, 0)
   end)
 end)
 
@@ -559,10 +564,12 @@ function M.with_task(label, fn, opts)
 end
 
 --- The upload plan for the mirror folder (same as `mvs stage`).
+--- The plan for the mirror folder. Local by default (no session); opts.check asks the host.
 M.stage = with_pass(function(opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
   local args = { "stage", "--to", M.mirror_dir() }
+  if opts.check then table.insert(args, "--check") end
   if opts.select and opts.select ~= "" then vim.list_extend(args, { "--select", opts.select }) end
   cli.run(args, { json = true }, function(res, err, code)
     if not res then return cb(nil, err, code) end
@@ -570,12 +577,14 @@ M.stage = with_pass(function(opts, cb)
   end)
 end)
 
---- Push the given ids (datasets and DS/MEMBER), creating what is missing.
-M.upload = with_pass(function(ids, opts, cb)
+--- Apply the plan: `mvs stage --go` for the given ids (datasets and DS/MEMBER), creating
+--- what is missing.
+M.stage_go = with_pass(function(ids, opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
-  local args = { "upload", "--to", M.mirror_dir() }
+  local args = { "stage", "--go", "--to", M.mirror_dir() }
   if ids and #ids > 0 then vim.list_extend(args, { "--select", table.concat(ids, ",") }) end
+  if opts.exclude and opts.exclude ~= "" then vim.list_extend(args, { "--exclude", opts.exclude }) end
   if opts.force then table.insert(args, "--force") end
   cli.run(args, { json = true }, function(res, err, code)
     if not res then return cb(nil, err, code) end
@@ -601,47 +610,49 @@ local function bulk_notify(res)
     (res.failed or 0) > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
 end
 
+--- Two-level picker over a mask. on_done({ids = {...}, exclude = "A/B,C/D"}) or nil.
+--- Level 1 is one LISTC (no per-dataset LISTDS); members are fetched only when drilled into.
+function M.pick_from_host(mask, opts, on_done)
+  opts = opts or {}
+  picker.pick({
+    title = opts.title or ("select from " .. (mask or "host")),
+    datasets = function(cb)
+      M.list(mask, function(res, err, code)
+        if not res then return cb(nil, err or code) end
+        local rows = {}
+        for _, d in ipairs(res.datasets or {}) do
+          table.insert(rows, { name = d.name, kind = d.kind, recfm = d.recfm, skipped = d.skipped })
+        end
+        cb(rows, nil)
+      end)
+    end,
+    members = function(ds, cb)
+      M.members(ds, function(names, err) cb(names, err) end)
+    end,
+    member_note = opts.member_note,
+  }, on_done)
+end
+
 --- :MvsExport - list the mask, pick datasets/members, download the selection.
 function M.export_flow(mask)
   mask = (mask and mask ~= "") and mask or M.config.mask
-  M.export_list(mask, function(datasets, err, code)
-    if not datasets then
-      return notify(("listing failed: %s"):format(err or code), vim.log.levels.ERROR)
-    end
-    if #datasets == 0 then
-      return notify(("no datasets match %s"):format(mask or M.config.user), vim.log.levels.WARN)
-    end
-    local rows = {}
-    for _, d in ipairs(datasets) do
-      local note = ("%s %s"):format(d.kind or "?", d.recfm or "")
-      if d.skipped then note = note .. " (not text - skipped by default)" end
-      table.insert(rows, {
-        id = d.name, label = d.name, note = note, checked = not d.skipped,
-      })
-      for _, m in ipairs(d.members or {}) do
-        table.insert(rows, {
-          id = d.name .. "/" .. m, label = m, depth = 1, group = d.name, checked = true,
-        })
-      end
-    end
-    picker.multi(rows, { title = "export " .. (mask or "all") }, function(ids)
-      if not ids then return end
-      if #ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
-      M.with_task(("export %s (%d)"):format(mask or "all", #ids), function(done)
-        M.export_run(mask, ids, {}, function(res, e2, c2)
-          if not res then
-            if M.cancelled(c2) then
-              done("cancelled", false)
-              return notify("export cancelled", vim.log.levels.WARN)
-            end
-            done(("export failed: %s"):format(e2 or c2), false)
-            return notify(("export failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+  M.pick_from_host(mask, { title = "export " .. (mask or "all") }, function(sel)
+    if not sel then return end
+    if #sel.ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
+    M.with_task(("export %s (%d)"):format(mask or "all", #sel.ids), function(done)
+      M.export_run(mask, sel.ids, { exclude = sel.exclude }, function(res, e2, c2)
+        if not res then
+          if M.cancelled(c2) then
+            done("cancelled", false)
+            return notify("export cancelled", vim.log.levels.WARN)
           end
-          local summary = ("%d downloaded, %d unchanged, %d skipped, %d failed")
-            :format(res.got or 0, res.same or 0, res.skipped or 0, res.failed or 0)
-          done(summary, (res.failed or 0) == 0)
-          bulk_notify(res)
-        end)
+          done(("export failed: %s"):format(e2 or c2), false)
+          return notify(("export failed: %s"):format(e2 or c2), vim.log.levels.ERROR)
+        end
+        local summary = ("%d downloaded, %d unchanged, %d skipped, %d failed")
+          :format(res.got or 0, res.same or 0, res.skipped or 0, res.failed or 0)
+        done(summary, (res.failed or 0) == 0)
+        bulk_notify(res)
       end)
     end)
   end)
@@ -884,21 +895,37 @@ M.pick_dataset = with_pass(function(prefix, cb)
 end)
 
 M.pick_member = with_pass(function(ds, cb)
-  M.members(ds, function(res, err)
-    if not res then return notify(("members failed: %s"):format(err), vim.log.levels.ERROR) end
-    pick(res, ds, function(m) return m.name end, function(choice)
-      cb(choice and (ds .. "(" .. choice.name .. ")") or nil)
+  M.members(ds, function(names, err)
+    if not names then return notify(("members failed: %s"):format(err), vim.log.levels.ERROR) end
+    pick(names, ds, function(m) return m end, function(choice)
+      cb(choice and (ds .. "(" .. choice .. ")") or nil)
     end)
   end)
 end)
 
+--- "DS/MEMBER" (what the picker returns) -> "DS(MEMBER)"
+local function as_spec(id)
+  local ds, mem = id:match("^([^/]+)/(.+)$")
+  if ds then return ("%s(%s)"):format(ds, mem) end
+  return id
+end
+M.as_spec = as_spec
+
+--- :MvsList - two levels: datasets, `l` into a PDS, <CR> opens the chosen member(s).
 function M.pick_and_edit(prefix)
   prefix = prefix or M.config.mask
-  M.pick_dataset(prefix, function(ds)
-    if not ds then return end
-    M.pick_member(ds.name, function(spec)
-      if spec then M.open_member(spec) end
-    end)
+  M.pick_from_host(prefix, { title = "open " .. (prefix or "") }, function(sel)
+    if not sel then return end
+    for _, id in ipairs(sel.ids) do
+      if id:find("/", 1, true) then
+        M.open_member(as_spec(id))
+      else
+        -- the whole dataset was chosen without drilling in: ask which member
+        M.pick_member(id, function(spec)
+          if spec then M.open_member(spec) end
+        end)
+      end
+    end
   end)
 end
 

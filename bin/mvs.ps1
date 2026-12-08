@@ -92,9 +92,10 @@ project mirror (see docs/MIRROR.md):
   put <path>              upload one mirror file  [--force] [--dry-run]
   which <path>            which MVS name does this mirror file belong to?
   forget <id|path>...     drop from the mirror, remember it  [--keep-local] [--no-ignore]
-  stage                   show the upload plan for the mirror folder: every local file, its
+  stage                   the plan for the mirror folder: every local file, its
                           target dataset/member, whether the dataset exists or would be created
-  upload                  push those files, creating the datasets they need
+                            --check            add what only the host knows (exists? real DCB)
+                            --go               do it: create the datasets and upload
                             --select/--exclude, --to DIR, --dry-run, --force
   recover                 stop and restart TSO/TCAS: clears a userid stuck "IN USE"
   alloc <ds>              catalog a new PDS with a TSO ALLOCATE (put/sync need it)
@@ -110,7 +111,9 @@ options:
   --exclude LIST     export/sync: leave these out
   --to DIR           mirror root (default: MVS_MIRROR or .mvs3270 mirror_root or mvs)
   --list             export: describe what the mask matches, transfer nothing
-  --dry-run          sync/put/forget: report, change nothing
+  --dry-run          sync/put/stage --go/forget: report, change nothing
+  --check            stage: ask the host whether the target datasets exist
+  --go               stage: create the datasets and upload
   --keep-local       forget: leave the files on disk
   --no-ignore        forget: do not remember the decision
   --remote           sync: also compare hashes with the host
@@ -431,6 +434,8 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--to') { $i++; $script:MirrorTo = [string]$argv[$i] }
     elseif ($a -eq '--list') { $script:ListOnly = $true }
     elseif ($a -eq '--dry-run') { $script:DryRun = $true }
+    elseif ($a -eq '--check') { $script:StageCheck = $true }
+    elseif ($a -eq '--go') { $script:StageGo = $true }
     elseif ($a -eq '--keep-local') { $script:KeepLocal = $true }
     elseif ($a -eq '--no-ignore') { $script:NoIgnore = $true }
     elseif ($a -eq '--remote') { $script:RemoteCheck = $true }
@@ -488,8 +493,13 @@ try {
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
-        'stage'   { Invoke-Stage $script:SelectList $script:ExcludeList $script:MirrorTo }
-        'upload'  { Invoke-Upload $script:SelectList $script:ExcludeList $script:MirrorTo $script:DryRun $script:Force }
+        'stage'   {
+            if ($script:StageGo) {
+                Invoke-Upload $script:SelectList $script:ExcludeList $script:MirrorTo $script:DryRun $script:Force
+            } else {
+                Invoke-Stage $script:SelectList $script:ExcludeList $script:MirrorTo $script:StageCheck
+            }
+        }
         'alloc'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'alloc needs a dataset name' 2 }
                     Invoke-Alloc $CmdArgs[0] $script:AllocLike $script:AllocOpts $script:DryRun }
         ''        { Show-Usage; exit 2 }

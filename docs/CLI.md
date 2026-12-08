@@ -167,6 +167,20 @@ copy exists, it is copied to the local cache first:
 ~/.cache/mvs3270/backups/<host>/<user>/<DS>_<MEMBER>_.<UTC-ts>.<sha12>
 ```
 
+### `stage [--check | --go] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--dry-run]`
+
+The plan for the project folder (see `docs/IMPORT.md`): which local files would be written, to
+which dataset, and which datasets would have to be created.
+
+| form | session | what it decides |
+|---|---|---|
+| `stage` | **no** | the state from the folder + manifest only: `upload`, `modified`, `synced`, `held`, `ignored`, `binary`, `unmapped`, `collision`. `"dataset":"-"` = the host was not asked; DCB from `.mvs-map` or the per-qualifier default |
+| `stage --check` | yes | adds the one `LISTDS` per target: `create` vs `exists` and the real DCB. A dataset the manifest calls `synced` but which is gone from the host goes back to `upload` |
+| `stage --go` | yes | runs the check, creates what is missing (JCL with `VOL=REF`), then uploads each file two-phase. `--dry-run` reports and changes nothing |
+
+`stage` deliberately needs no password: a client can show the plan instantly. `--go` with nothing
+selected also returns immediately (`nothing to upload`) without opening a session.
+
 ### `export [mask] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--list]`
 
 Mirror datasets into the project folder (see `docs/MIRROR.md`): a PDS becomes a directory

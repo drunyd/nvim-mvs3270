@@ -35,9 +35,14 @@ commands:
                           out of future exports. Nothing is deleted on the host.
   which <path>            which MVS name does this mirror file belong to?
   put <path> [--force]    upload one mirror file back (module of "save = push")
-  stage                   show the upload plan for the mirror folder: which files would go,
-                          to which dataset, which datasets would be created
-  upload                  push the local files (and create the datasets they need)
+  stage                   the plan for the mirror folder: which files would go up, to which
+                          dataset. Read from the folder alone - no session, instant.
+                            --check            add what only the host knows (exists? real DCB)
+                            --go               do it: create the datasets and upload
+                            --select A,B/C     only these datasets/members
+                            --exclude A,B/C    leave these out
+                            --force            upload even when the hashes match
+                            --dry-run          say what would happen
                             --select/--exclude, --to DIR, --dry-run, --force
   status                  local vs manifest: clean / modified / missing / new
   sync                    push every changed file back (one session). options:
@@ -452,7 +457,6 @@ case "$CMD" in
   status)   cmd_status "${ARGS[@]}" ;;
   forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
   stage)    cmd_stage "${ARGS[@]}" ;;
-  upload)   cmd_upload "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[@]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;

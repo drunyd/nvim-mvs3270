@@ -20,17 +20,17 @@ start without re-discovering it.
   with a backup (D6);
 - DCB defaults by qualifier (JCL 80/3120, COBOL/ASM 80/27920, else 80/8000, `TRACKS(5,5)`,
   `DIR(10)`) (D8);
-- CLI first (`mvs stage`, `mvs upload`), then the PowerShell port, then the `:MvsUpload` panel as
+- CLI first (`mvs stage`, `mvs stage --go`), then the PowerShell port, then the `:MvsStage` panel as
   a thin view (D9).
 
-**Implemented (v0.9.0):** `mvs stage` / `mvs upload` (bash) with hold, map, collisions, DCB
+**Implemented (v0.9.0):** `mvs stage` / `mvs stage --go` (bash) with hold, map, collisions, DCB
 planning and two-phase upload into existing datasets; offline tests in `test/import.sh`.
 
 **Working (v0.9.1):** dataset creation, via a JCL job with `VOL=REF` (batch has no default
 volume - that was the whole problem). Verified live: 3 datasets created and 4 files uploaded in
-one `mvs upload`. Details in `docs/IMPORT.md` section 15.
+one `mvs stage --go`. Details in `docs/IMPORT.md` section 15.
 
-**Next:** the `:MvsUpload` panel (a view over `stage`/`upload`: toggles write `.mvs-hold`,
+**Next:** the `:MvsStage` panel (a view over `stage`: picks write `.mvs-hold`,
 `m` writes `.mvs-map`, `a` adds datasets from MVS, `<CR>` runs `upload --select`). No adopt
 step: the panel does not invent dataset names, you create the folder and drop the files in.
 

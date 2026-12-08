@@ -1,5 +1,197 @@
 # Changelog
 
+## 0.14.0
+
+Rename `:MvsUpload` to `:MvsStage`; the panel opens from local information only (`r` adds the host check); grouped by dataset with one intent mark; `<CR>` commits; `u` undoes a mapping; two-level dataset/member picker (`l` in, `h` back).
+
+## 0.13.8
+
+A member that makes the host drop the connection (`tls: recv: error 10054 ... forcibly closed`) is skipped, the session is re-established, and the rest of the export continues; three drops stop the run.
+
+## 0.13.7
+
+A failed run no longer damages the manifest: a transfer failure for a file we already have keeps its record and hash, the merge of untouched records is unconditional, and a run stops after three consecutive transfer failures.
+
+## 0.13.6
+
+A failed transfer dumps everything into the log (action string, whole screen, both emulator logs), and `MVS_EMULATOR_TRACE=1` records the IND$FILE exchange. Reads of a fresh download retry for 20 s.
+
+## 0.13.5
+
+Transfers say why they failed (screen + emulator log), retry once after escaping to the prompt, and the action timeout is 5 minutes.
+
+## 0.13.4
+
+Windows: a download the emulator still holds open is not a failure — `Wait-FileReady` and a retrying read; the bash side waits for the size to settle.
+
+## 0.13.3
+
+The task log can no longer break on a multi-line message; the manifest records the emulator's reason for a failed transfer; a failed logoff writes the screen into the log.
+
+## 0.13.2
+
+Regression fix: restore the session primitives (mvs_ready, mvs_tso, xfer_get, ...) that 0.13.1 deleted.
+
+## 0.13.1
+
+Logoff escapes any panel first, verifies from the configured screen pattern, retries once, and reports an unconfirmed logoff loudly; per-item `#fail` events; an empty member is not a transfer failure.
+
+## 0.13.0
+
+Every command is visible in `:MvsTasks` (even list/info), the log accumulates with command separators, and the split never steals the cursor.
+
+## 0.12.4
+
+The plugin surfaces CLI errors (stderr is accumulated), every mirror command gets `--to`/`--config`, and `mvs which` learned `--to`.
+
+## 0.12.3
+
+A partial export keeps the rest of the manifest (matched by id) instead of rewriting it with only the visited rows.
+
+## 0.12.2
+
+`--select` drives the dataset list: one `LISTDS` for the member you picked, not for the whole mask.
+
+## 0.12.1
+
+README: install specs for minimal/LazyVim setups and a lualine component.
+
+## 0.12.0
+
+`:MvsTasks`: a live task log with progress events and a cancel file checked between items (exit 130).
+
+## 0.11.6
+
+`list`/`export` with an exact dataset name take it as given — `LISTC LEVEL` never returns the level itself — and `LISTDS` decides.
+
+## 0.11.5
+
+TN3270E over TLS: `tls_name` (or `host=ip=name`), and the emulator is invoked with one positional `host[=name]`.
+
+## 0.11.4
+
+An emulator that fails to start reports s3270's own output and the log path.
+
+## 0.11.3
+
+Login script `wait:` is case-insensitive.
+
+## 0.11.2
+
+README covers login scripts properly.
+
+## 0.11.1
+
+Version constant in step with the tags.
+
+## 0.11.0
+
+Login scripts: describe the path from connection to TSO (`wait:`, `type:`, `field:`, `enter`, `pf<n>`, substitutions for user/password/applid/host), with `login_profile` presets.
+
+## 0.10.2
+
+Import renames the local file only after a successful upload (a failed upload used to leave an empty renamed file).
+
+## 0.10.1
+
+Upload guards `modified` mirror files with the manifest hash, and never uploads forgotten rows.
+
+## 0.10.0
+
+`:MvsUpload`: the panel over `mvs stage` — hold, map, dcb, add from MVS, one `<CR>` to push.
+
+## 0.9.3
+
+README covers the import workflow.
+
+## 0.9.2
+
+PowerShell `stage`/`upload`; member names are uppercased, the extension is dropped only when needed, and files are renamed after upload.
+
+## 0.9.1
+
+Dataset creation works: batch allocation needs `VOL=REF` (else `IEF453I`); layered TSO → reduced → JCL via the carrier PDS (`MVS_ALLOC_CARRIER`).
+
+## 0.9.0
+
+`mvs stage` and `mvs upload`: the folder is the plan — folders become PDS, files become members, `.mvs-hold` and `.mvs-map` steer it.
+
+## 0.8.5
+
+Import works on the mirror root: one folder, no second concept.
+
+## 0.8.4
+
+Agreed design for importing local files (`docs/IMPORT.md`).
+
+## 0.8.3
+
+`:MvsClone` reverted; `mvs alloc` (and `M.alloc`) stay.
+
+## 0.8.2
+
+The plugin reports its version in `:MvsConfig` and `:MvsHealth`.
+
+## 0.8.1
+
+README covers `:MvsClone`, keymaps and the lazy spec.
+
+## 0.8.0
+
+`:MvsClone`: back up a dataset in one command.
+
+## 0.7.3
+
+`mvs alloc`: catalog a dataset (TSO ALLOCATE, layered), so a PDS can be created and pushed back.
+
+## 0.7.2
+
+PowerShell hashes the LF-normalised content, which fixes `:w` on Windows.
+
+## 0.7.1
+
+PowerShell: fix `:MvsExport` (member-only selection) and `status --json`.
+
+## 0.7.0
+
+PowerShell reaches parity with the bash CLI: same JSON, same exit codes, same logoff.
+
+## 0.6.3
+
+`logon_route`: spell out the panels between password and TSO prompt.
+
+## 0.6.2
+
+Filetype of mirrored files comes from the dataset name, then the content.
+
+## 0.6.1
+
+README: stub `:MvsForget` in the lazy spec.
+
+## 0.6.0
+
+`:MvsForget` and the manifest's ignore list: take something out of the mirror without deleting it on the host.
+
+## 0.5.3
+
+README reorganised around the two workflows, with keymaps and samples.
+
+## 0.5.2
+
+`bin/mvs` discovers `.mvs3270` the way the plugin does (walks up).
+
+## 0.5.1
+
+`setup()` no longer resets the config; an absolute plugin root; live test suite for TK5.
+
+## 0.5.0
+
+TK5/ISPF support, `mvs recover`, and content-based binary detection.
+
+## 0.4.0
+
+The project mirror: bulk get and bulk put driven by plain files, with a manifest of hashes.
+
 ## 0.3.2
 
 PowerShell CLI fixes — found by actually running it (portable `pwsh` 7 on Linux) against a live

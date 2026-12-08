@@ -33,7 +33,7 @@ added without touching the plugin (`docs/CLI.md` §7).
 
 **Files from the laptop → MVS**
 
-- `mvs stage` / `mvs upload` — drop the files you received into a folder named like the dataset and
+- `mvs stage` / `mvs stage --go` — drop the files you received into a folder named like the dataset and
   push them; the datasets are created for you (TSO `ALLOCATE`, or a JCL job where TSO refuses the
   DCB). Member names are uppercased, dataset names are taken literally. See
   [Importing local files](#importing-local-files).
@@ -90,7 +90,7 @@ return {
     cmd = {
       "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
       "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsUpload",
+      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsStage",
       "MvsTasks", "MvsConfig", "MvsReload", "MvsHealth",
     },
     keys = {
@@ -108,7 +108,7 @@ return {
       { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
       { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
       { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
-      { "<leader>mU", "<cmd>MvsUpload<cr>",  desc = "Upload panel (files from the laptop)" },
+      { "<leader>mU", "<cmd>MvsStage<cr>",  desc = "Stage panel (files from the laptop)" },
       { "<leader>mX", "<cmd>MvsDelete<cr>",  desc = "Delete a member" },
       { "<leader>mO", "<cmd>MvsConsole<cr>", desc = "MVS console command" },
       { "<leader>mr", "<cmd>MvsReload<cr>",  desc = "Reload .mvs3270" },
@@ -164,11 +164,11 @@ return {
     version = "^0.12",
     main = "mvs3270",
     cmd = { "MvsList", "MvsEdit", "MvsWrite", "MvsExport", "MvsStatus",
-            "MvsSync", "MvsPut", "MvsUpload", "MvsTasks", "MvsConfig", "MvsHealth" },
+            "MvsSync", "MvsPut", "MvsStage", "MvsTasks", "MvsConfig", "MvsHealth" },
     keys = {
       { "<leader>me", "<cmd>MvsEdit<cr>",   desc = "MVS: edit member" },
       { "<leader>mg", "<cmd>MvsExport<cr>", desc = "MVS: bulk get" },
-      { "<leader>mu", "<cmd>MvsUpload<cr>", desc = "MVS: upload panel" },
+      { "<leader>mu", "<cmd>MvsStage<cr>", desc = "MVS: stage panel" },
       { "<leader>mp", "<cmd>MvsSync<cr>",   desc = "MVS: push changes" },
       { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
     },
@@ -225,7 +225,7 @@ And pushing files you received on the laptop (shell):
 mkdir mvs\HERC01.NEW.JCL           " folder name = dataset name (taken literally)
 copy hello.jcl mvs\HERC01.NEW.JCL\ " file name = member (uppercased; .jcl dropped -> HELLO)
 mvs stage                          " the plan: what goes where, which datasets get created
-mvs upload                         " create + push in one session
+mvs stage --go                     " create + push in one session
 ```
 
 ## Project configuration — `.mvs3270`
@@ -661,9 +661,9 @@ mvs/                                mirror_root, the only content folder
 ```sh
 mvs stage                       # the plan, no uploads
 mvs stage --json | jq           # same, machine readable
-mvs upload --dry-run            # what would be created and sent
-mvs upload                      # one session: datasets first, then two-phase put per member
-mvs upload --select HERC01.NEW.JCL/SECOND
+mvs stage --go --dry-run        # what would be created and sent
+mvs stage --go                  # one session: datasets first, then two-phase put per member
+mvs stage --go --select HERC01.NEW.JCL/SECOND
 ```
 
 What `stage` shows:
@@ -701,33 +701,44 @@ carrier PDS (`MVS_ALLOC_CARRIER`, else the first PDS of the mirror, else `<user>
 After a successful upload the files are ordinary mirror files: `:w`, `:MvsSync`, `:MvsStatus`,
 `:MvsDiff`, `:MvsForget` all apply.
 
-### The panel: `:MvsUpload`
+### The panel: `:MvsStage`
 
 ```
- MVS upload — mvs/            1 to upload (0 dataset(s) to create) · 0 held · 4 synced · 0 blocked
- <Space> hold/upload   m map   D dcb   a add from MVS   r rescan   <CR> upload   q close
+ MVS stage — /home/me/proj/mvs    2 to upload (1 create) · 0 held · 4 synced · 0 needs you · host not checked (r)
+ <Space> pick   <CR> upload the picked   r check host   m map   D dcb   u undo   a add   z fold   / filter   q close
 
- [=] HERC01.LCTEST.JCL/FOURTH     HERC01.LCTEST.JCL(FOURTH)    synced
- [x] HERC01.LCTEST.JCL/panelj     HERC01.LCTEST.JCL(PANELJ)    -> exists FB 80 3120 DIR 10 TRACKS(5,5) (renamed from panelj)
- [?] notes.txt                    notes.txt                    unmapped (suggested: NOTES)
+ * ▾ HERC01.NEW.JCL                  PO  FB 80 3120       2 file(s), host?
+ *     HERC01.NEW.JCL/hello.jcl      HERC01.NEW.JCL(HELLO)     upload
+ -     HERC01.NEW.JCL/second.jcl     HERC01.NEW.JCL(SECOND)    upload
+   ▾ HERC01.PRACTICE.JCL             PO  FB 80 3120       2 file(s), exists
+       HERC01.PRACTICE.JCL/FIRST     HERC01.PRACTICE.JCL(FIRST)   synced
+ !     notes.txt                     -                     no target - press m
 ```
 
-It is a **view over `mvs stage`** — the rows are the CLI's plan, and nothing is cached between
-opens. The keys change files, not memory:
+It is a **view over `mvs stage`**, and that command reads **your folder and the manifest only** —
+no session, no `LISTDS`, so the panel opens instantly even on a big library. What only the host
+knows (`create` vs `exists`, the real DCB) appears after **`r`**, which runs `mvs stage --check`.
+
+`<Space>` only changes the screen. `<CR>` is the commit: it saves what you parked to
+`mvs/.mvs-hold`, then runs one `mvs stage --go --select …` for everything marked, after a
+confirmation.
 
 | key | does |
 |---|---|
-| `<Space>` | hold / un-hold the row → a line in `mvs/.mvs-hold` |
+| `<Space>` | pick / un-pick a row — or a whole dataset, on its header line |
+| `z` | fold / unfold that dataset |
+| `/` | filter the visible rows |
 | `m` | map the row to `DATASET` or `DATASET(MEMBER)` → a line in `mvs/.mvs-map` |
 | `D` | edit the DCB that would be used for that dataset → a `dcb …` line in `.mvs-map` |
-| `a` | add datasets from MVS: mask → picker → downloads into the folder (`synced` rows) |
-| `r` | rescan (run `mvs stage` again) |
-| `<CR>` | one confirmation, then `mvs upload --select …` for the `[x]` rows |
+| `u` | undo: removes that `m`/`D` line (or a hold) for the row/dataset under the cursor |
+| `a` | add datasets from MVS: mask → picker → downloads into the folder (they show as `synced`) |
+| `r` | rescan **and** ask the host (`stage --check`): existence, real DCB, `create` |
+| `<CR>` | save `.mvs-hold`, then one `mvs stage --go --select …` after a confirmation |
 | `q` | close |
 
-Because the panel only edits those two files, the next run — from the panel, the shell, or a
-cron job — does exactly what the panel showed. `.mvs-hold` / `.mvs-map` are plain text: `git diff`
-shows what you parked, and hand-editing them is fine.
+Because the panel edits files (`.mvs-hold`, `.mvs-map`) and the CLI re-derives everything from
+them, the next run — from the panel, the shell, or a script — does exactly what the panel showed.
+`.mvs-hold` / `.mvs-map` are plain text: `git diff` shows what you parked, and hand-editing is fine.
 
 Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 
@@ -805,7 +816,7 @@ The plugin appends that item to the default `statusline` by itself (`statusline 
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
-| `:MvsUpload` | upload panel: the `stage` plan, hold/map rows, one `<CR>` to push |
+| `:MvsStage` | stage panel: the plan from your folder, `r` checks the host, one `<CR>` to push |
 | `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
 
 Creating a dataset is deliberately **not** a plugin command: `mvs alloc HERC01.NEW.PDS --like
@@ -832,7 +843,7 @@ vim.keymap.set("n", "<leader>ms", "<cmd>MvsStatus<cr>", { desc = "MVS: local sta
 vim.keymap.set("n", "<leader>mp", "<cmd>MvsSync<cr>",   { desc = "MVS: bulk put" })
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
-vim.keymap.set("n", "<leader>mU", "<cmd>MvsUpload<cr>", { desc = "MVS: upload panel" })
+vim.keymap.set("n", "<leader>mU", "<cmd>MvsStage<cr>", { desc = "MVS: stage panel" })
 vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
 vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
 vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })
@@ -988,7 +999,7 @@ bin/mvs alloc DS [--like DS] [--recfm …] [--lrecl …] [--dir …] [--ps] [--d
 
 # local files -> MVS (docs/IMPORT.md)
 bin/mvs stage  [--to DIR] [--select …] [--exclude …] [--json]
-bin/mvs upload [--to DIR] [--select …] [--exclude …] [--dry-run] [--force]
+bin/mvs stage [--check | --go] [--to DIR] [--select …] [--exclude …] [--dry-run] [--force]
 bin/mvs recover | --json on every command | --config FILE (else .mvs3270 is found upward)
 ```
 

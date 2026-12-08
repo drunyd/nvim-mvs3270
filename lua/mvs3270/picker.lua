@@ -1,10 +1,14 @@
--- Multi-select list for picking datasets/members/files before a bulk operation.
+-- Pickers for choosing what to act on.
 --
--- A floating window with checkboxes (everything selected by default). Rows can be
--- grouped: toggling a dataset toggles its members, and a dataset shows a partial mark
--- when only some members are selected.
+-- `M.pick` is the two-level one used by export/forget/delete and by "add from MVS": the first
+-- level is the dataset list alone - one LISTC, no per-dataset LISTDS - so it opens fast even
+-- on a big library. `l` drills into a PDS (members are fetched only then), `h` goes back with
+-- the selection intact, and everything can be selected without ever drilling in.
+--
+-- `M.multi` is the flat checkbox list (files, sync targets).
 local M = {}
 
+-- ------------------------------------------------------------------ flat list
 local function set_buf_lines(buf, rows, cursor)
   local lines = {}
   for i, r in ipairs(rows) do
@@ -31,7 +35,7 @@ function M.multi(rows, opts, on_done)
     return on_done and on_done({})
   end
 
-  local children = {}   -- parent id -> list of child rows
+  local children = {}
   for _, r in ipairs(rows) do
     r.checked = r.checked ~= false
     if r.group then
@@ -76,7 +80,7 @@ function M.multi(rows, opts, on_done)
 
   local closed = false
   local function close(ids)
-    if closed then return end        -- deleting the buffer re-enters here via BufWipeout
+    if closed then return end
     closed = true
     if vim.api.nvim_win_is_valid(win) then
       pcall(vim.api.nvim_win_close, win, true)
@@ -132,6 +136,255 @@ function M.multi(rows, opts, on_done)
     once = true,
     callback = function() close(nil) end,
   })
+end
+
+-- ------------------------------------------------------------------ two levels
+-- State per dataset while the picker is open:
+--   want[ds] = true        the whole dataset (resolved on the host at run time)
+--   want[ds] = "some"      drilled in, a subset is picked (rejected[ds][member] = true)
+--   want[ds] = false/nil   not selected
+local function new_state()
+  return { level = 1, ds = nil, filter = "", want = {}, rejected = {}, members = {}, sel = 1 }
+end
+
+--- ids/exclude for the CLI, from the picker state.
+local function result_of(st, order)
+  local ids, exclude = {}, {}
+  for _, name in ipairs(order) do
+    local want = st.want[name]
+    if want == true then
+      table.insert(ids, name)
+    elseif want == "some" then
+      table.insert(ids, name)
+      local rej = st.rejected[name] or {}
+      for _, m in ipairs(st.members[name] or {}) do
+        if rej[m] then table.insert(exclude, name .. "/" .. m) end
+      end
+    end
+  end
+  return { ids = ids, exclude = table.concat(exclude, ",") }
+end
+
+--- Two-level picker.
+--- opts.title         window title
+--- opts.datasets(cb)  cb(rows, err) with rows = { {name=, kind=, recfm=, note=, skipped=} }
+--- opts.members(ds, cb) cb(names, err) - called only when the user presses `l`
+--- opts.member_note(ds, m) -> string or nil, shown next to a member
+--- on_done(result) with result = { ids = {...}, exclude = "A/B,C/D" }, or nil when cancelled.
+function M.pick(opts, on_done)
+  opts = opts or {}
+  local st = new_state()
+  local order = {}          -- dataset names, in listing order
+  local info = {}           -- name -> row
+  local buf, win
+
+  local function filtered(list)
+    local f = st.filter
+    if f == "" then return list end
+    local out = {}
+    local pat = f:lower()
+    for _, v in ipairs(list) do
+      if v:lower():find(pat, 1, true) then table.insert(out, v) end
+    end
+    return out
+  end
+
+  local function visible()
+    if st.level == 1 then return filtered(order) end
+    return filtered(st.members[st.ds] or {})
+  end
+
+  local function mark_of(name, kids)
+    local want = st.want[name]
+    if want == true then return "*" end
+    if want == "some" then return "-" end
+    return " "
+  end
+
+  local function render()
+    if not (buf and vim.api.nvim_buf_is_valid(buf)) then return end
+    local lines = {}
+    if st.level == 1 then
+      for _, name in ipairs(visible()) do
+        local r = info[name] or {}
+        local note = r.note or ("%s %s"):format(r.kind or "", r.recfm or "")
+        if st.want[name] == "some" then
+          local rej, n = st.rejected[name] or {}, #(st.members[name] or {})
+          local kept = n
+          for _ in pairs(rej) do kept = kept - 1 end
+          note = note .. ("   %d of %d"):format(kept, n)
+        end
+        table.insert(lines, (" %s  %-32s %s"):format(mark_of(name), name, note))
+      end
+      if #lines == 0 then table.insert(lines, "  (nothing matches)") end
+    else
+      local rej = st.rejected[st.ds] or {}
+      lines[1] = (" %s — %d member(s)"):format(st.ds, #(st.members[st.ds] or {}))
+      for _, m in ipairs(visible()) do
+        table.insert(lines, (" %s  %-32s %s"):format(rej[m] and " " or "*", m,
+          (opts.member_note and opts.member_note(st.ds, m)) or ""))
+      end
+      if #lines == 1 then table.insert(lines, "  (no members)") end
+    end
+    local title
+    if st.level == 1 then
+      local n = 0
+      for _, v in pairs(st.want) do if v == true then n = n + 1 elseif v == "some" then n = n + 1 end end
+      title = (" %s — %d dataset(s), %d selected%s  (space, l members, a all, x none, / filter, <CR> ok, q cancel) ")
+        :format(opts.title or "select", #order, n, st.filter ~= "" and (" filter=" .. st.filter) or "")
+    else
+      title = (" %s — %s  (space, a all, x none, h back, / filter, <CR> ok, q cancel) ")
+        :format(opts.title or "select", st.ds)
+    end
+    vim.api.nvim_win_set_config(win, { relative = "editor",
+      width = math.min(math.max(#lines[1] or 40, 60), vim.o.columns - 4),
+      height = math.min(#lines, 20),
+      row = 3, col = math.floor((vim.o.columns - math.min(math.max(#lines[1] or 40, 60), vim.o.columns - 4)) / 2),
+      style = "minimal", border = "rounded", title = title })
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+    -- level 2 has a header line: the cursor belongs on the first member
+    local idx = math.max(1, math.min((st.level == 2 and st.sel + 1 or st.sel), #lines))
+    pcall(vim.api.nvim_win_set_cursor, win, { idx, 0 })
+  end
+
+  local function current()
+    local i = vim.api.nvim_win_get_cursor(win)[1]
+    if st.level == 2 then i = i - 1 end
+    return visible()[i], i
+  end
+
+  local closed = false
+  local function close(result)
+    if closed then return end
+    closed = true
+    if win and vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    end
+    if on_done then on_done(result) end
+  end
+
+  local function toggle()
+    local name = current()
+    if not name then return end
+    if st.level == 1 then
+      st.want[name] = (st.want[name] == true) and false or true
+      if st.want[name] == true then st.rejected[name] = nil end
+    else
+      local m = name
+      st.rejected[st.ds] = st.rejected[st.ds] or {}
+      if st.rejected[st.ds][m] then st.rejected[st.ds][m] = nil else st.rejected[st.ds][m] = true end
+      -- the dataset becomes "some" as soon as it has been drilled into
+      local n, kept = #(st.members[st.ds] or {}), 0
+      for _, x in ipairs(st.members[st.ds] or {}) do
+        if not st.rejected[st.ds][x] then kept = kept + 1 end
+      end
+      if kept == n then st.want[st.ds] = true
+      elseif kept == 0 then st.want[st.ds] = false
+      else st.want[st.ds] = "some" end
+    end
+    render()
+  end
+
+  local function drill()
+    local name = current()
+    if not name then return end
+    local r = info[name] or {}
+    if r.kind ~= "PO" then
+      vim.notify(name .. " is not partitioned - no members", vim.log.levels.INFO)
+      return
+    end
+    if st.members[name] then
+      st.level, st.ds, st.sel = 2, name, 1
+      st.filter = ""
+      return render()
+    end
+    opts.members(name, function(names, err)
+      if not names then
+        vim.notify(("members of %s: %s"):format(name, err or "?"), vim.log.levels.ERROR)
+        return
+      end
+      st.members[name] = names
+      st.rejected[name] = {}
+      if st.want[name] == false or st.want[name] == nil then st.want[name] = false end
+      st.level, st.ds, st.sel = 2, name, 1
+      st.filter = ""
+      render()
+    end)
+  end
+
+  local function set_all(value)
+    if st.level == 1 then
+      for _, name in ipairs(visible()) do
+        st.want[name] = value and true or false
+        st.rejected[name] = nil
+      end
+    else
+      st.rejected[st.ds] = {}
+      if not value then
+        for _, m in ipairs(st.members[st.ds] or {}) do st.rejected[st.ds][m] = true end
+      end
+      st.want[st.ds] = value and true or false
+    end
+    render()
+  end
+
+  local function back()
+    if st.level ~= 2 then return end
+    st.level, st.ds, st.sel = 1, nil, 1
+    st.filter = ""
+    render()
+  end
+
+  local function ask_filter()
+    vim.ui.input({ prompt = "filter: ", default = st.filter }, function(input)
+      if input == nil then return end
+      st.filter = input
+      st.sel = 1
+      render()
+    end)
+  end
+
+  buf = vim.api.nvim_create_buf(false, true)
+  local width, height = 80, 20
+  win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor", width = math.min(width, vim.o.columns - 4), height = height,
+    row = 3, col = math.floor((vim.o.columns - math.min(width, vim.o.columns - 4)) / 2),
+    style = "minimal", border = "rounded", title = " " .. (opts.title or "select") .. " ",
+  })
+  vim.bo[buf].filetype = "mvsselect"
+  vim.bo[buf].modifiable = false
+
+  local keymap = function(lhs, fn)
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true })
+  end
+  keymap("<Space>", toggle)
+  keymap("a", function() set_all(true) end)
+  keymap("x", function() set_all(false) end)
+  keymap("l", drill)
+  keymap("h", back)
+  keymap("/", ask_filter)
+  keymap("<CR>", function() close(result_of(st, order)) end)
+  keymap("q", function() close(nil) end)
+  keymap("<Esc>", function() close(nil) end)
+  vim.api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = function() close(nil) end })
+
+  opts.datasets(function(rows, err)
+    if not rows then
+      close(nil)
+      return vim.notify(("listing failed: %s"):format(err or "?"), vim.log.levels.ERROR)
+    end
+    for _, r in ipairs(rows) do
+      table.insert(order, r.name)
+      info[r.name] = r
+      st.want[r.name] = not r.skipped
+    end
+    render()
+  end)
 end
 
 return M

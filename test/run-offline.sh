@@ -45,9 +45,9 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/tasks.lua')" -c 'qa!' || fail=1
 
 echo
-echo "== :MvsUpload panel (fake CLI)"
+echo "== :MvsStage panel (fake CLI)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
-     -c "lua dofile('$HERE/test/upload_panel.lua')" -c 'qa!' || fail=1
+     -c "lua dofile('$HERE/test/stage_panel.lua')" -c 'qa!' || fail=1
 
 echo
 echo "== PowerShell login script (simulated screen)"
@@ -73,6 +73,11 @@ echo
 echo "== filetype of mirrored files"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/filetype.lua')" -c 'qa!' || fail=1
+
+echo
+echo "== picker (two levels: datasets, then members)"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/picker_two_level.lua')" -c 'qa!' || fail=1
 
 echo
 echo "== picker"

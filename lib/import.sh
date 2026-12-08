@@ -326,13 +326,42 @@ _imp_plan_host() {
   IMP_PLAN="$out"
 }
 
-_imp_plan() {
+# The panel has to open instantly and without a session, so the plan is built from the folder
+# and the manifest alone; `mvs stage --check` adds what only the host knows.
+_imp_plan_local_only() {
+  local out="$IMP_TMP/final.tsv"; : > "$out"
+  local rel ds mem kind state note suggest ddcb dskind
+  while IFS=$'\t' read -r rel ds mem kind state note suggest; do
+    [ "$ds" = - ] && ds=""; [ "$mem" = - ] && mem=""
+    [ "$note" = - ] && note=""; [ "$suggest" = - ] && suggest=""
+    ddcb=""; dskind=PO; [ "$kind" = PS ] && dskind=PS
+    if [ -n "$ds" ]; then
+      ddcb="$(_imp_dcb_lookup "$ds")"
+      [ -n "$ddcb" ] || ddcb="$(_imp_default_dcb "$ds" "$dskind")"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$rel" "$(_imp_dash "$ds")" "$(_imp_dash "$mem")" "$kind" "$state" \
+      "$(_imp_dash "$note")" "$(_imp_dash "$suggest")" "-" "$(_imp_dash "$ddcb")" >> "$out"
+  done < "$IMP_PLAN"
+  IMP_PLAN="$out"
+}
+
+_imp_plan() { # local + what only the host knows
   IMP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/mvs.import.XXXXXX")
   _imp_load_hold
   _imp_load_map
   _imp_scan
   _imp_plan_local
   _imp_plan_host
+}
+
+_imp_plan_no_host() {
+  IMP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/mvs.import.XXXXXX")
+  _imp_load_hold
+  _imp_load_map
+  _imp_scan
+  _imp_plan_local
+  _imp_plan_local_only
 }
 
 _imp_cleanup() {
@@ -360,7 +389,8 @@ _imp_selected() { # <ds> <member>; the lists may use DS/MEMBER or DS(MEMBER)
 
 # ------------------------------------------------------------------ stage
 cmd_stage() {
-  local include="" exclude="" to=""
+  local include="" exclude="" to="" check=0 go=0
+  local -a go_args=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --select) include="$2"; shift ;;
@@ -369,16 +399,26 @@ cmd_stage() {
       --exclude=*) exclude="${1#*=}" ;;
       --to) to="$2"; shift ;;
       --to=*) to="${1#*=}" ;;
+      --check) check=1 ;;
+      --go) go=1 ;;
+      --force) go_args+=(--force) ;;
+      --dry-run|-n) go_args+=(--dry-run) ;;
       -*) echo "stage: unknown option $1" >&2; exit 2 ;;
     esac
     shift
   done
+  [ "$go" = 1 ] && { _imp_go "$include" "$exclude" "$to" "${go_args[@]}"; exit $?; }
   if [ -n "$to" ]; then mirror_init "$to" || exit 2; else mirror_init || exit 2; fi
   IMP_SEL="$include"; IMP_EXCL="$exclude"
   [ -d "$MVS_MIRROR" ] || { echo "stage: no mirror at $MVS_MIRROR" >&2; exit 2; }
-  need_pass
-  mvs_login || exit $?
-  _imp_plan
+  if [ "$check" = 1 ]; then
+    need_pass
+    mvs_login || exit $?
+    _imp_plan
+  else
+    # no session: the plan comes from the folder and the manifest
+    _imp_plan_no_host
+  fi
 
   local rel ds mem kind state note suggest dstate ddcb
   local n_up=0 n_held=0 n_synced=0 n_blocked=0 n_create=0
@@ -437,9 +477,11 @@ cmd_stage() {
         *) mark="[?]" ;;
       esac
       target="$rel"; [ -n "$ds" ] && target="$ds"; [ -n "$mem" ] && target="$ds($mem)"
+      local dstxt="$dstate"
+      [ -z "$dstxt" ] || [ "$dstxt" = "-" ] && dstxt="host?"
       case "$state" in
-        upload) extra="-> ${dstate:-?} ${ddcb}" ;;
-        modified) extra="-> modified, ${dstate:-?} ${ddcb}" ;;
+        upload) extra="-> $dstxt ${ddcb}" ;;
+        modified) extra="-> modified, $dstxt ${ddcb}" ;;
         held) extra="held" ;;
         ignored) extra="ignored - $note" ;;
         synced) extra="synced" ;;
@@ -453,32 +495,52 @@ cmd_stage() {
       fi
       printf '%s %-40s %-32s %s%s\n' "$mark" "$rel" "$target" "$extra" "$note2"
     done < "$IMP_PLAN"
-    printf '\n  %s to upload (%s dataset(s) to create), %s held, %s synced, %s blocked\n' \
-      "$n_up" "$n_create" "$n_held" "$n_synced" "$n_blocked"
+    if [ "$check" = 1 ]; then
+      printf '\n  %s to upload (%s dataset(s) to create), %s held, %s synced, %s blocked\n' \
+        "$n_up" "$n_create" "$n_held" "$n_synced" "$n_blocked"
+    else
+      printf '\n  %s to upload, %s held, %s synced, %s blocked - host not checked (--check)\n' \
+        "$n_up" "$n_held" "$n_synced" "$n_blocked"
+    fi
   fi
   _imp_cleanup
   return 0
 }
 
-# ------------------------------------------------------------------ upload
-cmd_upload() {
-  local include="" exclude="" to="" dry=0 force=0
+# ------------------------------------------------------------------ stage --go
+_imp_go() { # _imp_go <include> <exclude> <to> [--force] [--dry-run]
+  local include="$1" exclude="$2" to="$3"; shift 3
+  local dry=0 force=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --select) include="$2"; shift ;;
-      --select=*) include="${1#*=}" ;;
-      --exclude) exclude="$2"; shift ;;
-      --exclude=*) exclude="${1#*=}" ;;
-      --to) to="$2"; shift ;;
-      --to=*) to="${1#*=}" ;;
       --dry-run|-n) dry=1 ;;
       --force) force=1 ;;
-      -*) echo "upload: unknown option $1" >&2; exit 2 ;;
+      *) echo "stage --go: unknown option $1" >&2; exit 2 ;;
     esac
     shift
   done
   if [ -n "$to" ]; then mirror_init "$to" || exit 2; else mirror_init || exit 2; fi
   IMP_SEL="$include"; IMP_EXCL="$exclude"
+
+  # nothing to do is decided from the folder: no session, no logon, no host traffic
+  _imp_plan_no_host
+  local n_todo=0
+  while IFS=$'\t' read -r rel ds mem kind state note suggest dstate ddcb; do
+    [ -n "$rel" ] || continue
+    ds=$(_imp_undash "$ds"); mem=$(_imp_undash "$mem")
+    _imp_selected "$ds" "$mem" || continue
+    case "$state" in upload|modified) n_todo=$((n_todo + 1)) ;; esac
+  done < "$IMP_PLAN"
+  _imp_cleanup
+  if [ "$n_todo" -eq 0 ]; then
+    if [ "$JSON" = 1 ]; then
+      printf '{"uploaded":0,"failed":0,"created":0,"skipped":0}\n'
+    else
+      printf 'nothing to upload\n'
+    fi
+    return 0
+  fi
+
   need_pass
   mvs_login || exit $?
   _imp_plan

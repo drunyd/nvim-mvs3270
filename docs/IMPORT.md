@@ -1,6 +1,6 @@
 # Importing local files (install material) onto MVS
 
-**Status: implemented** - `mvs stage` / `mvs upload` (bash and PowerShell) and the `:MvsUpload`
+**Status: implemented** - `mvs stage` / `mvs stage --go` (bash and PowerShell) and the `:MvsStage`
 panel. See section 15 for what was verified live and section 10 for the panel. Decisions D1–D9 were taken in the design
 discussion of 2026-12-03; D2 was simplified the same day: **there is only one folder** — the
 project mirror.
@@ -152,14 +152,24 @@ verified, and the manifest is only updated for files that landed. Re-running upl
 ## 9. CLI (bash first, then PowerShell)
 
 ```
-mvs stage  [--to DIR] [--select LIST] [--exclude LIST] [--all] [--json]
-mvs upload [--to DIR] [--select LIST] [--exclude LIST] [--dry-run] [--force]
+mvs stage       [--to DIR] [--select LIST] [--exclude LIST] [--json]      local only
+mvs stage --check [--to DIR] [--select LIST] [--exclude LIST] [--json]    + host facts
+mvs stage --go  [--to DIR] [--select LIST] [--exclude LIST] [--dry-run] [--force]
 ```
 
 `--to DIR` overrides the mirror root (same meaning as in `export`/`sync`), it is not a second
-concept. `stage` never touches the host beyond the `LISTDS` used to report existing DCBs; `upload`
-re-runs the same plan and executes it. `--select` takes dataset names and `DS/MEMBER` ids — the
-same ids the panel shows — so the plugin can pass the checked rows only.
+concept.
+
+- `stage` reads the folder and the manifest and **nothing else**: no password, no session. That is
+  what makes the panel open instantly. Rows carry `"dataset": "-"` (host not looked at) and the
+  DCB from `.mvs-map` or the per-qualifier default.
+- `stage --check` adds the one `LISTDS` per target that decides `create` vs `exists` and reports
+  the real DCB.
+- `stage --go` re-runs the host plan and executes it (create the datasets, then two-phase put per
+  member).
+
+`--select` takes dataset names and `DS/MEMBER` ids — the same ids the panel shows — so the plugin
+can pass the picked rows only.
 
 `--json` row shape:
 
@@ -180,9 +190,10 @@ same ids the panel shows — so the plugin can pass the checked rows only.
 
 States: `upload`, `held`, `synced` (hash matches the mirror), `unmapped`, `collision`, `binary`.
 
-## 10. Panel (`:MvsUpload`)
+## 10. Panel (`:MvsStage`)
 
-A scratch buffer over the mirror root, one row per candidate file, re-scanned with `r`:
+A scratch buffer over the mirror root, grouped by dataset. It opens from local information only;
+`r` runs `stage --check` and fills in what the host knows:
 
 ```
  MVS upload — mvs/                          9 to upload · 1 held · 2 synced · 1 unmapped
@@ -197,15 +208,19 @@ A scratch buffer over the mirror root, one row per candidate file, re-scanned wi
 
 | key | does |
 |---|---|
-| `<Space>` | toggle: `upload` ↔ `held` (edits `.mvs-hold`) |
+| `<Space>` | pick / un-pick: screen only, nothing is written |
+| `<Space>` on a dataset header | pick / un-pick its whole group |
 | `a` | add from the host: mask prompt → existing dataset/member picker → `export --select` into the folder (immediate download; the rows then show as `synced`) |
 | `i` | *(dropped: the panel does not invent dataset names - create the folder yourself and drop the files in)* |
 | `m` | map the current row to `TARGET` / `TARGET(MEMBER)` (prefilled with the suggestion) → `.mvs-map` |
 | `s` | apply the suggestions to every unmapped row, after showing them for confirmation |
 | `D` | edit the DCB of the dataset under the cursor → `dcb …` line in `.mvs-map` |
-| `r` | rescan |
-| `<CR>` | upload the `[x]` rows: one `mvs upload --select …` call, after a summary confirmation |
-| `q` | close (everything is already on disk) |
+| `u` | undo: drop the panel's own `m`/`D` line (or a hold) for this row/dataset |
+| `z` | fold / unfold the dataset under the cursor |
+| `/` | filter the visible rows |
+| `r` | rescan **and** `stage --check`: host existence + real DCB |
+| `<CR>` | save the intent to `.mvs-hold`, then one `mvs stage --go --select …` after a summary confirmation |
+| `q` | close |
 
 The panel holds no state of its own: toggles are `.mvs-hold` lines, mappings are `.mvs-map` lines,
 `synced` comes from the mirror manifest. That is what keeps it small and fast. The summary line
@@ -244,13 +259,13 @@ dataset, one held file, one unmapped file; verify with `LISTDS`/`LISTC` and `mvs
 1. **CLI `stage` + `upload`** (bash), incl. alloc-on-demand, hold/map parsing, manifest update,
    offline tests. This is the whole engine.
 2. **PowerShell port** of the same two commands, checked against the same offline cases.
-3. **`:MvsUpload` panel** as a thin view over `stage`/`upload` (`lua/mvs3270/picker.lua` gains a
+3. **`:MvsStage` panel** as a thin view over `stage` (`lua/mvs3270/picker.lua` gains a
    list-with-states variant).
 4. Polish: bulk suggestions, DCB editor, `--keep-going`.
 
 ## 15. Implementation status and live findings
 
-Implemented (bash): `lib/import.sh`, commands `mvs stage` / `mvs upload`, offline tests in
+Implemented (bash): `lib/import.sh`, commands `mvs stage` / `mvs stage --go`, offline tests in
 `test/import.sh` (36 assertions against a fake host, part of `test/run-offline.sh`).
 
 Verified live on TK5, end to end:

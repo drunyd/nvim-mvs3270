@@ -1,0 +1,79 @@
+-- Headless test of the two-level picker: dataset list only, `l` into a PDS, `h` back,
+-- selecting a whole dataset without drilling in.
+local picker = require("mvs3270.picker")
+
+local DATASETS = {
+  { name = "HERC01.JCL", kind = "PO", recfm = "FB" },
+  { name = "HERC01.LOAD", kind = "PO", recfm = "U", skipped = true },
+  { name = "HERC01.PROCLIB", kind = "PS", recfm = "FB" },
+}
+local MEMBERS = { ["HERC01.JCL"] = { "M1", "M2", "M3" } }
+
+local pass, fail = 0, 0
+local function check(label, ok)
+  if ok then pass = pass + 1; print("  ok   " .. label)
+  else fail = fail + 1; print("  FAIL " .. label) end
+end
+
+-- drive the picker: open it, wait for its window, then send keys there
+local function picker_win()
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    local b = vim.api.nvim_win_get_buf(w)
+    if vim.bo[b].filetype == "mvsselect" then return w, b end
+  end
+  return nil
+end
+
+local function drive(keys)
+  local got, closed = nil, false
+  picker.pick({
+    title = "test",
+    datasets = function(cb) cb(DATASETS, nil) end,
+    members = function(ds, cb) cb(MEMBERS[ds] or {}, nil) end,
+  }, function(sel) got = sel; closed = true end)
+  local w = vim.wait(2000, function() return picker_win() ~= nil end, 20)
+  if w == false then return nil end
+  local win = picker_win()
+  if win then pcall(vim.api.nvim_set_current_win, win) end
+  vim.wait(200, function() return closed end, 10)
+  if keys and keys ~= "" then
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "x", false)
+  end
+  vim.wait(3000, function() return closed end, 20)
+  return got
+end
+
+-- nothing selected by default except what is not skipped...
+local r = drive("<CR>")
+check("a non-skipped dataset is picked without drilling in",
+  r ~= nil and #r.ids == 2 and r.ids[1] == "HERC01.JCL" and r.ids[2] == "HERC01.PROCLIB")
+check("and nothing is excluded", r ~= nil and r.exclude == "")
+
+-- `x` clears, then pick one dataset by hand
+r = drive("x<CR>")
+check("x clears the selection", r ~= nil and #r.ids == 0)
+
+r = drive("x<Space><CR>")
+check("space picks the dataset under the cursor", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.JCL")
+check("a picked dataset is 'the dataset', not a member list", r ~= nil and r.exclude == "")
+
+-- drill in, un-pick a member, back out: the dataset stays selected, the member is excluded
+r = drive("x<Space>lj<Space>h<CR>")
+check("drilling in and un-picking keeps the dataset", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.JCL")
+check("and names the un-picked member as an exclusion", r ~= nil and r.exclude == "HERC01.JCL/M2")
+
+-- un-picking everything in it drops the dataset
+r = drive("ljx<CR>")
+check("clearing inside the dataset un-selects only that dataset",
+  r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
+
+-- `l` on a sequential dataset does nothing (no members)
+r = drive("xjj<Space>l<CR>")
+check("l on a PS leaves the picker where it was", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
+
+-- cancel
+r = drive("q")
+check("q cancels", r == nil)
+
+print(("picker: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then vim.cmd("cq") end

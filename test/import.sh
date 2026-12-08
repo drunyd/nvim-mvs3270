@@ -94,7 +94,8 @@ xfer_put() {
 
 # stubs from the real CLI
 need_pass() { return 0; }
-mvs_login() { return 0; }
+LOGINS=0
+mvs_login() { LOGINS=$((LOGINS + 1)); return 0; }
 mvs_logoff() { return 0; }
 norm_ds() { printf '%s' "$1"; }
 jesc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
@@ -155,8 +156,15 @@ if [ -n "${IMP_DEBUG:-}" ]; then
   _imp_cleanup
 fi
 
+echo "== stage reads the folder alone"
+LOGINS=0
+( cmd_stage ) > "$WORK/stage0.txt" 2>&1
+check "stage without --check opens no session" '[ "$LOGINS" = 0 ]'
+check "and says the host was not checked"      'grep -q "host not checked" "$WORK/stage0.txt"'
+check "unknown host facts read as host?"       'grep -q "host?" "$WORK/stage0.txt"'
+
 echo "== stage: the plan"
-( cmd_stage ) > "$WORK/stage1.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage1.txt" 2>&1
 check "new PDS members are to upload"   'grep -q "^\[x\] HERC01.NEW.JCL/HELLO" "$WORK/stage1.txt"'
 check "existing dataset is marked exists" 'grep -q "HERC01.EXIST.JCL/NEWMEM.*exists" "$WORK/stage1.txt"'
 check "new dataset is to be created"    'grep -q "HERC01.NEW.JCL/HELLO.*create FB 80 3120" "$WORK/stage1.txt"'
@@ -167,7 +175,7 @@ check "invalid root file unmapped"      'grep -q "notes.txt.*unmapped" "$WORK/st
 check "summary counts"                  'grep -qE "[0-9]+ to upload \([0-9]+ dataset\(s\) to create\), 0 held, 0 synced, 2 blocked" "$WORK/stage1.txt"'
 
 echo "== stage --json"
-( JSON=1 cmd_stage --exclude HERC01.NEW.COBOL ) > "$WORK/stage2.json" 2>&1
+( JSON=1 cmd_stage --check --exclude HERC01.NEW.COBOL ) > "$WORK/stage2.json" 2>&1
 JSON=0
 cp "$WORK/stage2.json" /tmp/stage2.json
 if python3 - "$WORK/stage2.json" > "$WORK/jsoncheck" 2>&1 <<'PYEOF2'
@@ -187,7 +195,7 @@ fi
 
 echo "== .mvs-hold parks a file and a whole dataset"
 printf 'HERC01.NEW.COBOL\nHERC01.NEW.JCL/TWO\n' > mvs/.mvs-hold
-( cmd_stage ) > "$WORK/stage3.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage3.txt" 2>&1
 check "held member shows [ ]"           'grep -q "^\[ \] HERC01.NEW.JCL/TWO" "$WORK/stage3.txt"'
 check "held dataset parks its members"  'grep -q "^\[ \] HERC01.NEW.COBOL/MAIN" "$WORK/stage3.txt"'
 rm -f mvs/.mvs-hold
@@ -197,7 +205,7 @@ cat > mvs/.mvs-map <<'MAP'
 install/hello.jcl            = HERC01.INST.JCL(HELLO)
 dcb HERC01.INST.JCL = FB 80 3120 DIR 20 TRACKS(10,10)
 MAP
-( cmd_stage ) > "$WORK/stage4.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage4.txt" 2>&1
 check "mapped row is uploadable"        'grep -q "^\[x\] install/hello.jcl.*HERC01.INST.JCL(HELLO)" "$WORK/stage4.txt"'
 check "mapped DCB is used"              'grep -q "HERC01.INST.JCL(HELLO).*create FB 80 3120 DIR 20 TRACKS(10,10)" "$WORK/stage4.txt"'
 rm -f mvs/.mvs-map
@@ -206,13 +214,13 @@ echo "== collisions hold both rows"
 cat > mvs/.mvs-map <<'MAP'
 install/hello.jcl = HERC01.NEW.JCL(HELLO)
 MAP
-( cmd_stage ) > "$WORK/stage5.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage5.txt" 2>&1
 check "both rows are collisions"        'grep -q "^\[?\] HERC01.NEW.JCL/HELLO.*collision" "$WORK/stage5.txt" && grep -q "^\[?\] install/hello.jcl.*collision" "$WORK/stage5.txt"'
 rm -f mvs/.mvs-map
 
 echo "== upload creates datasets and pushes files"
 rm -f "$WORK/alloc.log"
-( cmd_upload ) > "$WORK/up1.txt" 2>&1; rc=$?
+( cmd_stage --go ) > "$WORK/up1.txt" 2>&1; rc=$?
 check "upload exits 0"                  '[ $rc = 0 ]'
 [ "$rc" = 0 ] || sed -n '1,25p' "$WORK/up1.txt" | sed 's/^/       | /'
 
@@ -231,38 +239,38 @@ check "overwrote the existing member"    'grep -q "OLD JOB REPLACED" "$FAKE/HERC
 check "backup of the replaced member"    'find "$MVS_CACHE/backups" -name "*EXIST.JCL_OLD_*" | grep -q .'
 
 echo "== re-run uploads nothing"
-( cmd_upload ) > "$WORK/up2.txt" 2>&1
+( cmd_stage --go ) > "$WORK/up2.txt" 2>&1
 check "second upload finds nothing"      'grep -q "nothing to upload" "$WORK/up2.txt"'
-( cmd_stage ) > "$WORK/stage6.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage6.txt" 2>&1
 check "everything is synced now"         'grep -qE "0 to upload .*, 0 held, 6 synced" "$WORK/stage6.txt"'
 
 echo "== an edited file shows as modified"
 printf '//NEW JOB EDITED\n' > mvs/HERC01.NEW.JCL/HELLO
-( cmd_stage ) > "$WORK/stage7.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage7.txt" 2>&1
 check "modified row is marked"           'grep -q "^\[x\] HERC01.NEW.JCL/HELLO.*modified" "$WORK/stage7.txt"'
 
 echo "== --dry-run changes nothing"
 printf '// TWO\n' > mvs/HERC01.NEW.JCL/TWO2
-( cmd_upload --dry-run ) > "$WORK/up3.txt" 2>&1
+( cmd_stage --go --dry-run ) > "$WORK/up3.txt" 2>&1
 check "dry run lists the work"           'grep -q "would upload HERC01.NEW.JCL/TWO2" "$WORK/up3.txt"'
 check "dry run created nothing"          '[ ! -f "$FAKE/HERC01.NEW.JCL/TWO2" ]'
 
 echo "== binary content is refused"
 printf 'ISPPROF\0\0\0\0007' > mvs/HERC01.NEW.JCL/BINMEM
-( cmd_stage ) > "$WORK/stage8.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage8.txt" 2>&1
 check "binary row is blocked"            'grep -q "^\[?\] HERC01.NEW.JCL/BINMEM.*binary" "$WORK/stage8.txt"'
 rm -f mvs/HERC01.NEW.JCL/BINMEM
 
 echo "== --select limits the run"
 rm -f "$FAKE/HERC01.NEW.JCL/TWO2"
-( cmd_upload --select HERC01.NEW.JCL/TWO2 ) > "$WORK/up4.txt" 2>&1
+( cmd_stage --go --select HERC01.NEW.JCL/TWO2 ) > "$WORK/up4.txt" 2>&1
 check "selected file uploaded"           'grep -q "TWO" "$FAKE/HERC01.NEW.JCL/TWO2"'
 check "unselected edit not uploaded"     '! grep -q "EDITED" "$FAKE/HERC01.NEW.JCL/HELLO"'
 
 echo "== a failed upload does not rename the local file"
 printf '//WILLFAIL JOB\n' > mvs/HERC01.NEW.JCL/willfail.jcl
 chmod 000 mvs/HERC01.NEW.JCL/willfail.jcl 2>/dev/null || true
-( cmd_upload --select HERC01.NEW.JCL/WILLFAIL ) > "$WORK/up_fail.txt" 2>&1 || true
+( cmd_stage --go --select HERC01.NEW.JCL/WILLFAIL ) > "$WORK/up_fail.txt" 2>&1 || true
 chmod 644 mvs/HERC01.NEW.JCL/willfail.jcl 2>/dev/null || true
 check "file keeps its name when the upload fails" '[ -f mvs/HERC01.NEW.JCL/willfail.jcl ] && [ ! -e mvs/HERC01.NEW.JCL/WILLFAIL ]'
 check "and no stray file was created"            '[ -z "$(ls -A . | grep -E "^(/|\\\\)$")" ]'
@@ -272,9 +280,9 @@ echo "== a forgotten dataset is not uploadable"
 ( cmd_forget HERC01.NEW.COBOL ) >/dev/null 2>&1
 mkdir -p mvs/HERC01.NEW.COBOL
 printf '       IDENTIFICATION DIVISION.\n' > mvs/HERC01.NEW.COBOL/MAIN
-( cmd_stage ) > "$WORK/stage_ign.txt" 2>&1
+( cmd_stage --check ) > "$WORK/stage_ign.txt" 2>&1
 check "shows as ignored"                 'grep -qE "^\[ \] HERC01.NEW.COBOL/MAIN.*ignored" "$WORK/stage_ign.txt"'
-( cmd_upload --dry-run ) > "$WORK/up_ign.txt" 2>&1
+( cmd_stage --go --dry-run ) > "$WORK/up_ign.txt" 2>&1
 check "not in the work list"             '! grep -q "COBOL/MAIN" "$WORK/up_ign.txt"'
 
 echo "== a modified mirrored file keeps its conflict guard"
@@ -282,11 +290,11 @@ echo "== a modified mirrored file keeps its conflict guard"
 ( cmd_export 'HERC01.NEW.JCL' --force ) >/dev/null 2>&1
 printf '// LOCAL CHANGE\n' >> mvs/HERC01.NEW.JCL/HELLO
 printf '// HOST CHANGED\n' > "$FAKE/HERC01.NEW.JCL/HELLO"
-( cmd_upload --select HERC01.NEW.JCL/HELLO ) > "$WORK/up_con.txt" 2>&1; rc=$?
+( cmd_stage --go --select HERC01.NEW.JCL/HELLO ) > "$WORK/up_con.txt" 2>&1; rc=$?
 check "conflict stops the upload"        'grep -q "failed .*NEW.JCL/HELLO" "$WORK/up_con.txt"'
 check "exit code is 7 (partial)"         '[ "$rc" = 7 ]'
 check "host copy untouched"              'grep -q "HOST CHANGED" "$FAKE/HERC01.NEW.JCL/HELLO"'
-( cmd_upload --select HERC01.NEW.JCL/HELLO --force ) > /dev/null 2>&1
+( cmd_stage --go --select HERC01.NEW.JCL/HELLO --force ) > /dev/null 2>&1
 check "--force overrides the guard"      'grep -q "LOCAL CHANGE" "$FAKE/HERC01.NEW.JCL/HELLO"'
 
 echo
