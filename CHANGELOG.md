@@ -5,9 +5,10 @@
 - **A row added by mask and left un-picked is not remembered.** `r` (and `<CR>`) save only the
   picked rows into `"backup_plan"`, so the next `:MvsBackup` shows exactly the datasets you chose
   to back up — the others come back only when you add them by mask again.
-- `a` skips datasets whose last qualifier already looks like a backup suffix (`D261208`, `D######`):
-  backing up a backup is almost never meant, and it produced doubled names like
-  `…D261208.D261208`.
+- `a` marks datasets whose last qualifier looks like a backup suffix (`D261208`, `D######`) as
+  **un-picked** with the reason (`looks like a backup of HERC01.OLDBAK - space picks it if you
+  mean it`). They are still listed, so an old backup on the host can be snapshotted on purpose —
+  it just never sneaks into a run by default.
 
 ## 0.17.0
 

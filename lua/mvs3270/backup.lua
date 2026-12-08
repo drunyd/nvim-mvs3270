@@ -23,7 +23,14 @@ local function row_kind(st, row)
   end
   if st.done[row.target] then return "done", ("already backed up today (%s)"):format(st.done[row.target]) end
   if row.exists then return "blocked", "target exists on the host - press n to rename" end
-  if not row.want then return "skipped", "not picked" end
+  if not row.want then
+    if row.looks_backup then
+      local src = row.id:match("^(.*)%.[^.]+$")
+      return "skipped", ("looks like a backup%s - space picks it if you mean it")
+        :format(src and (" of " .. src) or "")
+    end
+    return "skipped", "not picked"
+  end
   return "picked", ""
 end
 
@@ -143,8 +150,9 @@ local function set_suffix(st)
   end)
 end
 
---- Names that already look like a backup of something (last qualifier matches the suffix
---- pattern) are not offered as backup sources.
+--- Names whose last qualifier looks like a backup suffix (`D261208`). They are still offered -
+--- an old backup on the host may well be what you want to snapshot next - but they are added
+--- un-picked and say why, so a doubled name is never a surprise.
 local function looks_like_backup(st, ds)
   local last = ds:match("%.([^.]+)$")
   if not last then return false end
@@ -164,18 +172,22 @@ local function add_datasets(st)
       local list = res.datasets or res
       local known = {}
       for _, r in ipairs(st.rows) do known[r.id] = true end
-      local added, skipped_backups = 0, 0
+      local added, like_backup = 0, 0
       for _, d in ipairs(list) do
-        if d.name and not known[d.name] and looks_like_backup(st, d.name) then
-          skipped_backups = skipped_backups + 1
-        elseif d.name and not known[d.name] then
+        if not d.name or known[d.name] then
+          -- already in the list
+        elseif looks_like_backup(st, d.name) then
+          table.insert(st.rows, { id = d.name, kind = "PO", want = false,
+                                  target = default_target(st, d.name), looks_backup = true })
+          like_backup = like_backup + 1
+        else
           table.insert(st.rows, { id = d.name, kind = "PO", want = true, target = default_target(st, d.name) })
           added = added + 1
         end
       end
       local msg = ("added %d dataset(s) - press r to check and save"):format(added)
-      if skipped_backups > 0 then
-        msg = msg .. (", %d skipped (already look like backups)"):format(skipped_backups)
+      if like_backup > 0 then
+        msg = msg .. (", %d look like backups (added un-picked - space picks one)"):format(like_backup)
       end
       vim.notify(msg)
       render(st)
@@ -208,6 +220,7 @@ function M.absorb(st, res)
       target = r.target, want = r.want ~= false and r.want ~= "false",
       exists = r.exists == true or r.exists == "true",
       edited = old[r.id] and old[r.id].edited,
+      looks_backup = (old[r.id] and old[r.id].looks_backup) or looks_like_backup(st, r.id) or nil,
     })
   end
   st.backups = res.backups or st.backups or {}
