@@ -7,6 +7,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 . "$HERE/lib/session.sh"
 . "$HERE/lib/mirror.sh"
 . "$HERE/lib/import.sh"
+. "$HERE/lib/backup.sh"
 
 PROG=${0##*/}
 _log_file_init "$@"
@@ -35,6 +36,12 @@ commands:
                           out of future exports. Nothing is deleted on the host.
   which <path>            which MVS name does this mirror file belong to?
   put <path> [--force]    upload one mirror file back (module of "save = push")
+  backup <ds>[@target]... host-side copy of whole datasets (IEBCOPY/IEBGENER):
+                          the data never leaves MVS. options:
+                            --suffix PATTERN   default D%y%m%d (strftime), <=8 chars
+                            --list <ds>        show the backups found on the host
+                            --dry-run          print the JCL, submit nothing
+                            --to DIR           mirror root (for the manifest record)
   stage                   the plan for the mirror folder: which files would go up, to which
                           dataset. Read from the folder alone - no session, instant.
                             --check            add what only the host knows (exists? real DCB)
@@ -457,6 +464,7 @@ case "$CMD" in
   status)   cmd_status "${ARGS[@]}" ;;
   forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
   stage)    cmd_stage "${ARGS[@]}" ;;
+  backup)   cmd_backup "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[@]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;

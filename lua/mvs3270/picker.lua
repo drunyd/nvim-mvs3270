@@ -234,8 +234,10 @@ function M.pick(opts, on_done)
     if st.level == 1 then
       local n = 0
       for _, v in pairs(st.want) do if v == true then n = n + 1 elseif v == "some" then n = n + 1 end end
-      title = (" %s — %d dataset(s), %d selected%s  (space, l members, a all, x none, / filter, <CR> ok, q cancel) ")
-        :format(opts.title or "select", #order, n, st.filter ~= "" and (" filter=" .. st.filter) or "")
+      local keys = "space, l members, a all, x none, / filter, <CR> ok, q cancel"
+      if opts.on_backup then keys = "space, l members, a all, x none, B backup, / filter, <CR> ok, q cancel" end
+      title = (" %s — %d dataset(s), %d selected%s  (%s) ")
+        :format(opts.title or "select", #order, n, st.filter ~= "" and (" filter=" .. st.filter) or "", keys)
     else
       title = (" %s — %s  (space, a all, x none, h back, / filter, <CR> ok, q cancel) ")
         :format(opts.title or "select", st.ds)
@@ -397,6 +399,19 @@ function M.pick(opts, on_done)
     keymap("l", drill)
     keymap("h", back)
     keymap("/", ask_filter)
+  if opts.on_backup then
+    keymap("B", function()
+      local picked = {}
+      for _, name in ipairs(order) do
+        if st.want[name] == true or st.want[name] == "some" then table.insert(picked, name) end
+      end
+      if #picked == 0 then
+        return vim.notify("nothing picked - <Space> picks datasets", vim.log.levels.WARN)
+      end
+      close(nil)                       -- the backup panel takes over from here
+      opts.on_backup(picked)
+    end)
+  end
     keymap("<CR>", function() close(result_of(st, order)) end)
     keymap("q", function() close(nil) end)
     keymap("<Esc>", function() close(nil) end)

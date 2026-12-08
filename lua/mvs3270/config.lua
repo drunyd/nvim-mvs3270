@@ -39,6 +39,8 @@ M.defaults = {
   -- project mirror (PDS -> folder, members -> files, SEQ -> file)
   mirror_root = "mvs",       -- relative to the project directory
   mirror_autosave = false,   -- opt in: :w on a mirrored file pushes it back to MVS
+  backup_suffix = "D%y%m%d", -- strftime for the target qualifier, <= 8 chars
+  backup_job_card = nil,     -- whole "//job JOB ..." card for backup jobs (nil = generated)
   mirror_check_remote = false,
   filetype_detect = true,    -- set the filetype of mirrored files from the dataset name
   filetypes = nil,           -- extra map: { JCL = "jcl", MYPROC = "jcl" }
@@ -62,6 +64,7 @@ M.groups = {
   session = { mode = "mode", attach_port = "attach_port" },
   transfer = { two_phase = "two_phase", backup = "backup" },
   list = { mask = "mask" },
+  backup_suffix = "backup_suffix", backup_job_card = "backup_job_card",
   mirror = { root = "mirror_root", autosave = "mirror_autosave",
              check_remote = "mirror_check_remote", filetype_detect = "filetype_detect",
              filetypes = "filetypes" },

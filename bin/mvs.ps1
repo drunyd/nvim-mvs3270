@@ -92,6 +92,8 @@ project mirror (see docs/MIRROR.md):
   put <path>              upload one mirror file  [--force] [--dry-run]
   which <path>            which MVS name does this mirror file belong to?
   forget <id|path>...     drop from the mirror, remember it  [--keep-local] [--no-ignore]
+  backup <ds>[@target]... host-side copy of whole datasets (IEBCOPY/IEBGENER): the data
+                          never leaves MVS, nothing is overwritten. options --suffix, --list=DS
   stage                   the plan for the mirror folder: every local file, its
                           target dataset/member, whether the dataset exists or would be created
                             --check            add what only the host knows (exists? real DCB)
@@ -111,7 +113,9 @@ options:
   --exclude LIST     export/sync: leave these out
   --to DIR           mirror root (default: MVS_MIRROR or .mvs3270 mirror_root or mvs)
   --list             export: describe what the mask matches, transfer nothing
-  --dry-run          sync/put/stage --go/forget: report, change nothing
+  --dry-run          sync/put/stage --go/backup/forget: report, change nothing
+  --suffix PATTERN   backup: target suffix, default D%y%m%d (strftime), <=8 chars
+  --list=DS          backup: list the backups found on the host for DS
   --check            stage: ask the host whether the target datasets exist
   --go               stage: create the datasets and upload
   --keep-local       forget: leave the files on disk
@@ -433,9 +437,13 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--exclude') { $i++; $script:ExcludeList = [string]$argv[$i] }
     elseif ($a -eq '--to') { $i++; $script:MirrorTo = [string]$argv[$i] }
     elseif ($a -eq '--list') { $script:ListOnly = $true }
+    elseif ($a -like '--list=*') { $script:BackupList = $a.Substring(7) }
+    elseif ($a -eq '--suffix') { $i++; $script:BackupSuffix = [string]$argv[$i] }
+    elseif ($a -like '--suffix=*') { $script:BackupSuffix = $a.Substring(9) }
     elseif ($a -eq '--dry-run') { $script:DryRun = $true }
     elseif ($a -eq '--check') { $script:StageCheck = $true }
     elseif ($a -eq '--go') { $script:StageGo = $true }
+    elseif ($a -eq '--plan') { $script:BackupPlan = $true }
     elseif ($a -eq '--keep-local') { $script:KeepLocal = $true }
     elseif ($a -eq '--no-ignore') { $script:NoIgnore = $true }
     elseif ($a -eq '--remote') { $script:RemoteCheck = $true }
@@ -493,6 +501,9 @@ try {
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
+        'backup'  {
+            Invoke-Backup ([string[]]$script:CmdArgs) $script:BackupSuffix $script:MirrorTo $script:DryRun $script:BackupList $script:BackupPlan
+        }
         'stage'   {
             if ($script:StageGo) {
                 Invoke-Upload $script:SelectList $script:ExcludeList $script:MirrorTo $script:DryRun $script:Force

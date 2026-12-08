@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.15.0"
+M.version = "0.16.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -116,7 +116,7 @@ local PROJECT_KEYS = {
   "cli_kind", "cli_path", "emulator", "http_check",
   "logon_route", "ready_pattern", "logon_enter_limit",
   "login_script", "login_profile", "applid", "login_timeout", "tls_name",
-  "logoff_command", "logged_off_pattern",
+  "logoff_command", "logged_off_pattern", "backup_suffix", "backup_job_card",
   "mirror_root", "mirror_autosave", "mirror_check_remote",
   "filetype_detect", "filetypes",
 }
@@ -181,6 +181,8 @@ sync_cli = function()
       MVS_LOGIN_TIMEOUT = M.config.login_timeout and tostring(M.config.login_timeout) or nil,
       MVS_LOGOFF_COMMAND = M.config.logoff_command,
       MVS_LOGGED_OFF_PATTERN = M.config.logged_off_pattern,
+      MVS_BACKUP_SUFFIX = M.config.backup_suffix,
+      MVS_BACKUP_JOB_CARD = M.config.backup_job_card,
       MVS_LOGON_ROUTE = (type(M.config.logon_route) == "table")
         and table.concat(M.config.logon_route, ",") or M.config.logon_route,
       MVS_READY_PATTERN = M.config.ready_pattern,
@@ -643,13 +645,17 @@ function M.pick_from_host(mask, opts, on_done)
       M.members(ds, function(names, err) cb(names, err) end)
     end,
     member_note = opts.member_note,
+    on_backup = opts.on_backup,
   }, on_done)
 end
 
 --- :MvsExport - list the mask, pick datasets/members, download the selection.
 function M.export_flow(mask)
   mask = (mask and mask ~= "") and mask or M.config.mask
-  M.pick_from_host(mask, { title = "export " .. (mask or "all") }, function(sel)
+  local function backup_picked(names)
+    require("mvs3270.backup").open(names)
+  end
+  M.pick_from_host(mask, { title = "export " .. (mask or "all"), on_backup = backup_picked }, function(sel)
     if not sel then return end
     if #sel.ids == 0 then return notify("nothing selected", vim.log.levels.WARN) end
     M.with_task(("export %s (%d)"):format(mask or "all", #sel.ids), function(done)
@@ -873,6 +879,44 @@ function M.put_file(path, opts)
   end)
 end
 
+-- ---------------------------------------------------------------- backups (host -> host)
+--- The backup plan: the manifest's datasets with the target this run would use, and the
+--- backups already recorded. One LISTC on the host, so it is quick.
+M.backup_targets = with_pass(function(cb)
+  cli.run({ "backup", "--plan", "--to", M.mirror_dir() }, { json = true },
+    function(res, err, code)
+      if not res then return cb(nil, err, code) end
+      local rows = {}
+      for _, d in ipairs(res.datasets or {}) do
+        table.insert(rows, { id = d.id, kind = d.kind, target = d.target, exists = d.exists })
+      end
+      cb({ root = res.root, suffix = res.suffix, rows = rows, backups = res.backups or {} },
+         nil, 0)
+    end)
+end)
+
+--- Backups of one dataset found on the host (below it, matching the suffix pattern).
+M.backup_list = with_pass(function(ds, cb)
+  cli.run({ "backup", "--list", ds, "--to", M.mirror_dir() }, { json = true },
+    function(res, err, code)
+      if not res then return cb(nil, err, code) end
+      cb({ names = res.host or {} }, nil, 0)
+    end)
+end)
+
+--- Back up whole datasets on the host: ids are "DS" or "DS@TARGET".
+M.backup = with_pass(function(ids, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "backup", "--to", M.mirror_dir() }
+  if opts.suffix then vim.list_extend(args, { "--suffix", opts.suffix }) end
+  vim.list_extend(args, ids or {})
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
+end)
+
 --- Give mirrored files a filetype, so syntax plugins (JCL, COBOL, REXX ...) apply to
 --- them. The name carries the hint: <mirror>/HERC01.PRACTICE.JCL/FIRST -> jcl. When the
 --- dataset name says nothing, the first lines of the file decide ("//NAME JOB" -> jcl).
@@ -976,7 +1020,10 @@ M.as_spec = as_spec
 --- :MvsList - two levels: datasets, `l` into a PDS, <CR> opens the chosen member(s).
 function M.pick_and_edit(prefix)
   prefix = prefix or M.config.mask
-  M.pick_from_host(prefix, { title = "open " .. (prefix or "") }, function(sel)
+  local function backup_picked(names)
+    require("mvs3270.backup").open(names)
+  end
+  M.pick_from_host(prefix, { title = "open " .. (prefix or ""), on_backup = backup_picked }, function(sel)
     if not sel then return end
     for _, id in ipairs(sel.ids) do
       if id:find("/", 1, true) then

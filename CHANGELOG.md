@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.0
+
+- **`:MvsBackup`** — host-side copies of whole datasets: `IEBCOPY` for partitioned data (load
+  libraries, program objects), `IEBGENER` for sequential. The data never leaves MVS, nothing is
+  deleted, an existing target is never overwritten. One job, one step per dataset, submitted
+  through the carrier PDS; the tasks log and the manifest record every backup.
+- **Target names are proposals**: default `<ds>.<suffix>` (`backup_suffix`, default `D%y%m%d`,
+  max 8 chars), `n` edits one row, `s` changes the suffix for the run.
+- **`l` shows the backup history** of a dataset: the manifest's records *and* a `LISTC` below the
+  dataset matched against the suffix, with entries that are gone from the host marked `✗`.
+- **`B` in the dataset picker** (`:MvsList`, `:MvsExport`, `a` in `:MvsStage`) opens the panel
+  with those datasets picked.
+- Verification after the job: `LISTDS` per target (exists, same RECFM/BLKSIZE, same member count
+  for a PDS) — which caught a stray carrier member on a live run.
+- `mvs backup DS[@TARGET]… [--suffix S] [--list DS] [--plan] [--dry-run]`, bash and PowerShell.
+- The carrier PDS must be able to hold 80-byte JCL (`PO`, `RECFM=FB`, `LRECL=80`): a load library
+  is not one, and a backup that used one failed with `RECORD LENGTH … NOT 80`.
+
 ## 0.15.0
 
 - **`mirror_autosave` is now `false` by default.** Saving is local; pushing is explicit. Set

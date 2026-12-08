@@ -123,6 +123,13 @@ vim.api.nvim_create_user_command("MvsStage", function()
   require("mvs3270.stage").open()
 end, { desc = "Stage panel: the plan for the mirror folder (local, 'r' checks the host, <CR> uploads)" })
 
+vim.api.nvim_create_user_command("MvsBackup", function(opts)
+  ensure_setup()
+  local pre = {}
+  for name in (opts.args or ""):gmatch("%S+") do table.insert(pre, name:upper()) end
+  require("mvs3270.backup").open(#pre > 0 and pre or nil)
+end, { nargs = "*", desc = "Backup panel: host-side copies of whole datasets (IEBCOPY/IEBGENER), 'l' for the history" })
+
 vim.api.nvim_create_user_command("MvsTasks", function()
   ensure_setup()
   require("mvs3270.tasks").open()

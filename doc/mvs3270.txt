@@ -60,6 +60,9 @@ COMMANDS                                                   *mvs3270-commands*
                        already matches); ! ignores a changed host copy
 :MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsForget [file|id]   drop it from the mirror (local only; MVS is not touched)
+:MvsBackup [ds...]     backup panel: host-side copies of whole datasets (IEBCOPY for
+                       PO, IEBGENER for PS). space pick, n name, s suffix, l history,
+                       r re-check, <CR> submit. Nothing is downloaded or overwritten.
 :MvsTasks              task log: the running command and its stage; x cancels safely.
                        It opens by itself for every command (without taking the cursor),
                        keeps the history, and can be turned off with tasks_open = false
@@ -138,6 +141,8 @@ that is not the address:
 Keys:                                    *mvs3270-mirror-keys*
     mirror_root         = mvs      folder that holds the mirror
     mirror_autosave     = false    opt in: :w pushes the file back
+    backup_suffix       = D%y%m%d  qualifier appended to the dataset name
+    backup_job_card     = nil      the "//job JOB ..." card for backup jobs
     mirror_check_remote = false    also compare hashes with the host
     filetype_detect     = true     set the filetype of mirrored files
     login_script        = ...      a login script (docs/LOGIN.md)

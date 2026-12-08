@@ -18,6 +18,10 @@ echo "== emulator invocation (port, TLS name)"
 bash "$HERE/test/emulator_args.sh" || fail=1
 
 echo
+echo "== backup (fake host: JCL, guards, manifest, host scan)"
+bash "$HERE/test/backup.sh" || fail=1
+
+echo
 echo "== logoff path (simulated screen)"
 bash "$HERE/test/logoff.sh" || fail=1
 
@@ -48,6 +52,16 @@ echo
 echo "== :MvsStage panel (fake CLI)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/stage_panel.lua')" -c 'qa!' || fail=1
+
+echo
+echo "== PowerShell backup (fake host)"
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -File "$HERE/test/backup-ps.ps1" || fail=1
+elif [ -x /tmp/pwsh/pwsh ]; then
+  /tmp/pwsh/pwsh -NoProfile -File "$HERE/test/backup-ps.ps1" || fail=1
+else
+  echo "  (skipped: pwsh not found)"
+fi
 
 echo
 echo "== PowerShell login script (simulated screen)"

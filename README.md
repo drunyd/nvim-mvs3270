@@ -115,6 +115,7 @@ name — and only because you chose the key:
     { "<leader>mP", "<cmd>MvsPush!<cr>",  desc = "MVS: save + force push" },
     { "<leader>mS", "<cmd>MvsSync<cr>",   desc = "MVS: push changes (picker)" },
     { "<leader>ms", "<cmd>MvsStage<cr>",  desc = "MVS: stage panel" },
+    { "<leader>mb", "<cmd>MvsBackup<cr>", desc = "MVS: backup panel (host copies)" },
     { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
   },
 }
@@ -709,6 +710,68 @@ them, the next run — from the panel, the shell, or a script — does exactly w
 
 Design and decisions: [`docs/IMPORT.md`](docs/IMPORT.md).
 
+## Backing up datasets on the host: `:MvsBackup`
+
+The data never leaves MVS. A backup is a **host-side copy**: one job, one step per dataset,
+`IEBCOPY` for partitioned datasets (including load libraries and program objects), `IEBGENER`
+for sequential ones. Nothing is downloaded, nothing is deleted, and an existing target is never
+overwritten.
+
+```
+ MVS backup — mvs     suffix D%y%m%d     4 to back up · 2 blocked · host checked 14:31
+ space pick   n name   s suffix   l history   r re-check   <CR> submit   q close
+
+ *  HERC01.LOADLIB              PO  U                   13 member(s)   last HERC01.LOADLIB.D261205 ok
+      → HERC01.LOADLIB.D261208
+ *  HERC01.PRACTICE.JCL         PO  FB 80 3120          12 member(s)   never
+      → HERC01.PRACTICE.JCL.D261208
+ !  HERC01.PROD.JCL             PS  FB 80 8000          target name is 46 chars (max 44)
+      → HERC01.PROD.JCL.D261208
+ !  HERC01.WORK.LOADLIB         PO  U                   HERC01.WORK.LOADLIB.D261208 already exists
+```
+
+| key | does |
+|---|---|
+| `<Space>` | pick / un-pick a dataset (screen only) |
+| `n` | edit the target for this row — the default is only a suggestion, any legal name works |
+| `s` | change the suffix for the run (default `D%y%m%d`, max 8 chars, `strftime`) |
+| `l` | **history of this dataset** — from the manifest *and* from a `LISTC` below it, matched against the suffix |
+| `r` | re-check the host (which targets already exist, which backups are there) |
+| `a` | add datasets from the host (mask → picker) |
+| `<CR>` | submit one job for everything marked, after one confirmation |
+
+`l` opens the history in the same panel (`h` back):
+
+```
+ ✓  HERC01.LOADLIB.D261208    261208 14:31  JOB00123
+ ✓  HERC01.LOADLIB.D261201    261201 18:44  (host only)
+ ✗  HERC01.LOADLIB.D261130    261130 07:10  JOB00740   in the manifest, gone from the host
+```
+
+Two sources, because neither alone is complete: the manifest knows every backup this tool made
+(however you named it), the `LISTC` finds ones made by ISPF or by somebody else — but only those
+that sit *below* the dataset. A backup stored as `HERC01.D261208.LOADLIB` is recorded in the
+manifest, not found by the scan; that is why both are shown.
+
+Nothing is verified by trust: after the job ends each target is checked with `LISTDS` (exists,
+same RECFM/BLKSIZE, same member count for a PDS) and, when the Hercules console is available,
+with the job's `$D J` messages. The tasks log carries `#backup`, `#job`, `#ok`/`#fail` per
+dataset, and the manifest records every backup (`"backups": [{id, to, at, job, ok}]`).
+
+From the shell — `--dry-run` prints the exact JCL, which is the safest first step on a new host:
+
+```sh
+mvs backup HERC01.LOADLIB --dry-run
+mvs backup HERC01.LOADLIB HERC01.PROD.JCL
+mvs backup HERC01.LOADLIB@HERC01.LOADLIB.D261208   # explicit target
+mvs backup --list HERC01.LOADLIB                    # what exists on the host
+```
+
+Config keys: `backup_suffix = D%y%m%d`, `backup_job_card = "//MVSBKP JOB (ACCT),'…',CLASS=A,MSGCLASS=X"`.
+
+`B` in any dataset picker (`:MvsList`, `:MvsExport`, `a` in `:MvsStage`) opens the same panel with
+those datasets already picked.
+
 ## Seeing what is running: `:MvsTasks`
 
 Every command shows a task log in a split at the bottom while it runs — `:MvsList`, `:MvsEdit`,
@@ -787,6 +850,7 @@ is the authoritative answer and it never goes stale; the table below is just ori
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file without saving anything |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsStage` | stage panel: the plan from your folder, `r` checks the host, one `<CR>` to push |
+| `:MvsBackup [ds…]` | host-side copies of whole datasets (IEBCOPY/IEBGENER); `l` shows the history |
 | `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
 | `:MvsConfig` | effective configuration, mirror root, and the commands this build has |
 | `:MvsReload` | re-read `.mvs3270` |
@@ -814,6 +878,7 @@ vim.keymap.set("n", "<leader>mP", "<cmd>MvsPush!<cr>",  { desc = "MVS: save + fo
 vim.keymap.set("n", "<leader>mu", "<cmd>MvsPut<cr>",    { desc = "MVS: push this file" })
 vim.keymap.set("n", "<leader>mF", "<cmd>MvsForget<cr>", { desc = "MVS: forget a mirrored item" })
 vim.keymap.set("n", "<leader>ms", "<cmd>MvsStage<cr>", { desc = "MVS: stage panel" })
+vim.keymap.set("n", "<leader>mb", "<cmd>MvsBackup<cr>",{ desc = "MVS: backup panel" })
 vim.keymap.set("n", "<leader>mX", "<cmd>MvsDelete<cr>", { desc = "MVS: delete a member" })
 vim.keymap.set("n", "<leader>mO", "<cmd>MvsConsole<cr>",{ desc = "MVS: console command" })
 vim.keymap.set("n", "<leader>mr", "<cmd>MvsReload<cr>", { desc = "MVS: reload .mvs3270" })

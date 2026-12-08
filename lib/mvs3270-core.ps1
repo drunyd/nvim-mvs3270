@@ -1251,21 +1251,30 @@ function Invoke-Recover {
 # "INVALID KEYWORD", and a command cannot be continued past ~78 columns), so creation is
 # layered: plain ALLOCATE -> reduced ALLOCATE -> a JCL job. The job needs VOL=REF: a batch
 # job has no default volume and a NEW dataset without one fails at allocation time.
+# A carrier has to hold 80-byte JCL: PO with RECFM=FB, LRECL=80. A load library looks like a
+# PDS and is not one for this purpose ("RECORD LENGTH OF DATA SET ... NOT 80").
+function Test-CarrierUsable([string]$ds) {
+    $out = ''
+    try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) } catch { return $false }
+    if ($out -notmatch '--RECFM' -or $out -match 'NOT FOUND|NOT CATALOGED|IKJ56') { return $false }
+    $attrs = Get-ListdsAttrs $out
+    if ($attrs.Dsorg -ne 'PO') { return $false }
+    if ($attrs.Recfm -notmatch '^FB?$') { return $false }
+    if ([string]$attrs.Lrecl -ne '80') { return $false }
+    return $true
+}
+
 function Get-AllocCarrier {
     if ($env:MVS_ALLOC_CARRIER) { return $env:MVS_ALLOC_CARRIER }
     if ($script:M -and $script:M.Manifest -and (Test-Path $script:M.Manifest)) {
         $state = Read-MirrorManifest
         foreach ($d in $state.Datasets) {
             if ($d.Kind -ne 'PO') { continue }
-            $out = ''
-            try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $d.Name) } catch { continue }
-            if ($out -match '--RECFM' -and $out -notmatch 'NOT FOUND|NOT CATALOGED') { return $d.Name }
+            if (Test-CarrierUsable $d.Name) { return $d.Name }
         }
     }
-    foreach ($cand in @("$($script:S.User).PRACTICE.JCL", "$($script:S.User).JCL", 'HERC01.PRACTICE.JCL')) {
-        $out = ''
-        try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $cand) } catch { continue }
-        if ($out -match '--RECFM' -and $out -notmatch 'NOT FOUND|NOT CATALOGED') { return $cand }
+    foreach ($cand in @("$($script:S.User).PRACTICE.JCL", "$($script:S.User).JCL", "$($script:S.User).CNTL", 'HERC01.PRACTICE.JCL')) {
+        if (Test-CarrierUsable $cand) { return $cand }
     }
     return ''
 }

@@ -1212,6 +1212,24 @@ mvs_recover() { # stop and restart the TSO/TCAS started task (ends stranded sess
 #
 # The JCL has to live on the host, so a member of an existing PDS is the carrier:
 #   MVS_ALLOC_CARRIER, else the first PDS in the mirror manifest, else a well known one.
+# A carrier must be able to hold 80-byte JCL: a PO dataset with RECFM=FB, LRECL=80. A load
+# library looks like a PDS and is not one for this purpose ("RECORD LENGTH ... NOT 80").
+_alloc_carrier_ok() { # <ds>
+  mvs_tso "LISTDS '$1'" >/dev/null 2>&1 || return 1
+  grep -q -- '--RECFM' "$MVS_OUT" || return 1
+  grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" && return 1
+  local attrs recfm lrecl blksize dsorg
+  attrs=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print; exit}' "$MVS_OUT")
+  recfm=$(printf '%s' "$attrs" | awk '{print $1}')
+  lrecl=$(printf '%s' "$attrs" | awk '{print $2}')
+  blksize=$(printf '%s' "$attrs" | awk '{print $3}')
+  dsorg=$(printf '%s' "$attrs" | awk '{print $4}')
+  [ "$dsorg" = PO ] || return 1
+  printf '%s' "$recfm" | grep -qE '^FB?$' || return 1
+  [ "$lrecl" = 80 ] || return 1
+  return 0
+}
+
 _alloc_carrier() {
   local cand
   if [ -n "${MVS_ALLOC_CARRIER:-}" ]; then
@@ -1222,19 +1240,15 @@ _alloc_carrier() {
     local name
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      if mvs_tso "LISTDS '$name'" >/dev/null 2>&1 && grep -q -- '--RECFM' "$MVS_OUT" \
-         && ! grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT"; then
+      if _alloc_carrier_ok "$name"; then
         printf '%s' "$name"
         return 0
       fi
     done <<<"$(grep -oE '\{"name": "[^"]+", "kind": "PO"' "$MVS_MANIFEST" \
-                | sed -E 's/.*"name": "([^"]+)".*/\1/' | head -5)"
+                | sed -E 's/.*"name": "([^"]+)".*/\1/' | head -12)"
   fi
-  for cand in "$MVS_USER.PRACTICE.JCL" "$MVS_USER.JCL" "HERC01.PRACTICE.JCL"; do
-    if mvs_tso "LISTDS '$cand'" >/dev/null 2>&1 && grep -q -- '--RECFM' "$MVS_OUT" \
-       && ! grep -qiE 'NOT FOUND|NOT CATALOGED' "$MVS_OUT"; then
-      printf '%s' "$cand"; return 0
-    fi
+  for cand in "$MVS_USER.PRACTICE.JCL" "$MVS_USER.JCL" "$MVS_USER.CNTL" "HERC01.PRACTICE.JCL"; do
+    if _alloc_carrier_ok "$cand"; then printf '%s' "$cand"; return 0; fi
   done
   return 1
 }

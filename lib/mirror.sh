@@ -42,6 +42,7 @@ _mf_mkdir_tmp() {
   : > "$MIRROR_TMP/files.tsv"
   : > "$MIRROR_TMP/skipped.tsv"
   : > "$MIRROR_TMP/ignored.tsv"
+  : > "$MIRROR_TMP/backups.tsv"
 }
 
 _mf_cleanup_tmp() { [ -n "$MIRROR_TMP" ] && rm -rf "$MIRROR_TMP"; MIRROR_TMP=""; }
@@ -90,7 +91,8 @@ mirror_files() {
   mirror_manifest_exists || return 0
   local line id ds mem kind sha bytes ts
   while IFS= read -r line; do
-    case "$line" in '    {"id": '*) ;; *) continue ;; esac
+    # a file record has "ds"; a backup record (same {"id" prefix) does not
+    case "$line" in *'"ds": '*'"sha256": '*) ;; *) continue ;; esac
     id=$(_mf_key "$line" id); ds=$(_mf_key "$line" ds); mem=$(_mf_key "$line" member)
     kind=$(_mf_key "$line" kind); sha=$(_mf_key "$line" sha256)
     bytes=$(_mf_num "$line" bytes); ts=$(_mf_key "$line" synced_at)
@@ -121,6 +123,36 @@ mirror_skipped() {
     [ -n "$reason" ] || continue
     printf '%s\t%s\n' "$id" "$reason"
   done < "$MVS_MANIFEST"
+}
+
+# TSV: id <TAB> target <TAB> when <TAB> job <TAB> ok - host-side backups this tool made.
+mirror_backups() {
+  mirror_manifest_exists || return 0
+  local line id to at job ok
+  while IFS= read -r line; do
+    case "$line" in *'"to": '*'"at": '*) ;; *) continue ;; esac
+    id=$(_mf_key "$line" id); to=$(_mf_key "$line" to)
+    at=$(_mf_key "$line" at); job=$(_mf_key "$line" job)
+    ok=true; printf '%s' "$line" | grep -q '"ok": false' && ok=false
+    [ -n "$id" ] || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$to" "$at" "$job" "$ok"
+  done < "$MVS_MANIFEST"
+}
+
+# Remember one backup in the manifest (id, target, job, ok). Rewrites the whole file: the
+# sections it does not touch are read back first, so nothing is lost.
+mirror_backup_record() { # <id> <to> <job> <ok>
+  mirror_manifest_exists || return 1
+  _mf_mkdir_tmp
+  mirror_datasets > "$MIRROR_TMP/datasets.tsv"
+  mirror_files    > "$MIRROR_TMP/files.tsv"
+  mirror_skipped  > "$MIRROR_TMP/skipped.tsv"
+  mirror_ignored  > "$MIRROR_TMP/ignored.tsv"
+  mirror_backups  > "$MIRROR_TMP/backups.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" "${4:-true}" \
+    >> "$MIRROR_TMP/backups.tsv"
+  mirror_manifest_write
+  _mf_cleanup_tmp
 }
 
 # TSV: id <TAB> reason. "forgotten" datasets/members: not in the mirror, and never
@@ -203,6 +235,16 @@ mirror_manifest_write() { # from MIRROR_TMP/{datasets,files,skipped}.tsv
       first=0
       printf '    {"ignored": "%s", "reason": "%s"}' "$(jesc "$id")" "$(jesc "$reason")"
     done < "$MIRROR_TMP/ignored.tsv"
+    printf '\n  ],\n  "backups": [\n'
+    first=1
+    local to at job ok
+    while IFS=$'\t' read -r id to at job ok; do
+      [ -n "$id" ] || continue
+      [ $first -eq 1 ] || printf ',\n'
+      first=0
+      printf '    {"id": "%s", "to": "%s", "at": "%s", "job": "%s", "ok": %s}' \
+        "$(jesc "$id")" "$(jesc "$to")" "$at" "$job" "${ok:-true}"
+    done < "$MIRROR_TMP/backups.tsv"
     printf '\n  ]\n}\n'
   } > "$tmp" && mv "$tmp" "$MVS_MANIFEST"
   _log_add "manifest: $MVS_MANIFEST"

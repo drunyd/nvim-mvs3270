@@ -69,6 +69,7 @@ function Read-MirrorManifest {
         Files    = New-Object System.Collections.ArrayList
         Skipped  = New-Object System.Collections.ArrayList
         Ignored  = New-Object System.Collections.ArrayList
+        Backups  = New-Object System.Collections.ArrayList
     }
     if (-not (Test-ManifestPresent)) { return $state }
     foreach ($line in (Get-Content -Path $script:M.Manifest -Encoding UTF8)) {
@@ -78,6 +79,12 @@ function Read-MirrorManifest {
                 Name    = (Get-JsonField $t 'name');  Kind = (Get-JsonField $t 'kind')
                 Recfm   = (Get-JsonField $t 'recfm'); Lrecl = (Get-JsonField $t 'lrecl')
                 Blksize = (Get-JsonField $t 'blksize'); Volser = (Get-JsonField $t 'volser') })
+        } elseif ($t.StartsWith('{"id"') -and $t.Contains('"to": ')) {
+            # a backup record, not a file (both start with {"id")
+            if (-not $state.ContainsKey('Backups')) { $state['Backups'] = New-Object System.Collections.ArrayList }
+            $ok = -not ($t -match '"ok":\s*false')
+            [void]$state.Backups.Add(@{ Id = (Get-JsonField $t 'id'); To = (Get-JsonField $t 'to')
+                                        At = (Get-JsonField $t 'at'); Job = (Get-JsonField $t 'job'); Ok = $ok })
         } elseif ($t.StartsWith('{"id"')) {
             [void]$state.Files.Add(@{
                 Id = (Get-JsonField $t 'id'); Ds = (Get-JsonField $t 'ds')
@@ -91,6 +98,30 @@ function Read-MirrorManifest {
         }
     }
     return $state
+}
+
+# Host-side backups recorded by `backup`: id, target, when, job, ok.
+function Read-MirrorBackups {
+    $out = @()
+    if (-not (Test-Path $script:M.Manifest)) { return $out }
+    foreach ($line in (Get-Content -Path $script:M.Manifest -Encoding UTF8)) {
+        if ($line -notmatch '"to": ' -or $line -notmatch '"at": ') { continue }
+        $ok = $true
+        if ($line -match '"ok":\s*false') { $ok = $false }
+        $out += @{ Id = (Get-JsonField $line 'id'); To = (Get-JsonField $line 'to')
+                   At = (Get-JsonField $line 'at'); Job = (Get-JsonField $line 'job'); Ok = $ok }
+    }
+    return $out
+}
+
+function Record-Backup([string]$id, [string]$to, [string]$job, [bool]$ok) {
+    if (-not (Test-Path $script:M.Manifest)) { return }
+    $state = Read-MirrorManifest
+    $entry = @{ Id = $id; To = $to; At = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                Job = $job; Ok = $ok }
+    if (-not $state.ContainsKey('Backups')) { $state['Backups'] = New-Object System.Collections.ArrayList }
+    [void]$state.Backups.Add($entry)
+    Write-MirrorManifest $state
 }
 
 function ConvertTo-JsonEscape([string]$s) {
@@ -134,11 +165,24 @@ function Write-MirrorManifest($state) {
     }
     if ($parts.Count -gt 0) { [void]$sb.AppendLine(($parts -join ",`n")) }
     [void]$sb.AppendLine('  ],')
+    if (-not $state.ContainsKey('Backups')) {
+        $state['Backups'] = @(Read-MirrorBackups)
+    }
     [void]$sb.AppendLine('  "ignored": [')
 
     $parts = @()
     foreach ($s in $state.Ignored) {
         $parts += ('    {{"ignored": "{0}", "reason": "{1}"}}' -f (ConvertTo-JsonEscape $s.Id), (ConvertTo-JsonEscape $s.Reason))
+    }
+    if ($parts.Count -gt 0) { [void]$sb.AppendLine(($parts -join ",`n")) }
+    [void]$sb.AppendLine('  ],')
+    [void]$sb.AppendLine('  "backups": [')
+
+    $parts = @()
+    foreach ($b in $state.Backups) {
+        $okText = 'true'; if (-not $b.Ok) { $okText = 'false' }
+        $parts += ('    {{"id": "{0}", "to": "{1}", "at": "{2}", "job": "{3}", "ok": {4}}}' -f `
+            (ConvertTo-JsonEscape $b.Id), (ConvertTo-JsonEscape $b.To), $b.At, (ConvertTo-JsonEscape $b.Job), $okText)
     }
     if ($parts.Count -gt 0) { [void]$sb.AppendLine(($parts -join ",`n")) }
     [void]$sb.AppendLine('  ]')
