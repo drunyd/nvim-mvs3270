@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.1
+
+- README install is now one generic lazy.nvim spec: `lazy = false`, `main = "mvs3270"`,
+  `opts = {}` — no `version` pin and no `cmd` list, so a command added later needs no README
+  change. Keymaps are an optional block.
+- `:MvsConfig` ends with `commands : N - Mvs…`, read from the commands actually registered:
+  the authoritative list can never go stale.
+
 ## 0.14.0
 
 Rename `:MvsUpload` to `:MvsStage`; the panel opens from local information only (`r` adds the host check); grouped by dataset with one intent mark; `<CR>` commits; `u` undoes a mapping; two-level dataset/member picker (`l` in, `h` back).
