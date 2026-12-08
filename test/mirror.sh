@@ -376,6 +376,30 @@ printf 'FB 80 800 PO\n' > "$FAKE/HERC01.EMPTY.JCL.attrs"
 check "an empty member exports fine"      '[ "$rc" = 0 ] && [ -f mvs/HERC01.EMPTY.JCL/BLANK ]'
 check "and is recorded in the manifest"   'grep -q "HERC01.EMPTY.JCL/BLANK" mvs/.mvs-mirror.json'
 
+echo "== forget cannot delete anything outside the mirror"
+OUTER="$WORK/VICTIM"; printf 'secret\n' > "$OUTER"
+( cmd_forget '../VICTIM' ) > "$WORK/out_trav.txt" 2>&1; rc=$?
+check "a ../ path is refused"                '[ "$rc" != 0 ]'
+check "the file above the mirror survives"   '[ -f "$OUTER" ]'
+check "and nothing was recorded as ignored"  '! grep -q "VICTIM" mvs/.mvs-mirror.json'
+check "the reason is explained"              'grep -qi "not a dataset or member" "$WORK/out_trav.txt"'
+
+ABS="$WORK/ABS.VICTIM"; printf 'secret\n' > "$ABS"
+( cmd_forget "$ABS" ) > "$WORK/out_abs.txt" 2>&1; rc=$?
+check "an absolute path is refused"          '[ "$rc" != 0 ]'
+check "that file survives too"               '[ -f "$ABS" ]'
+
+mkdir -p "$WORK/OUTSIDE"; printf 'x\n' > "$WORK/OUTSIDE/LEAK"
+ln -sfn "$WORK/OUTSIDE" mvs/HERC01.LINKED
+( cmd_forget 'HERC01.LINKED/LEAK' ) > "$WORK/out_link.txt" 2>&1; rc=$?
+check "a symlinked directory is refused"     '[ "$rc" != 0 ]'
+check "the file behind the link survives"    '[ -f "$WORK/OUTSIDE/LEAK" ]'
+rm -f mvs/HERC01.LINKED
+
+( cmd_forget 'HERC01.GOOD.JCL/FAILME' ) > "$WORK/out_ok.txt" 2>&1; rc=$?
+check "a real member is still forgettable"   '[ "$rc" = 0 ]'
+check "and its file is gone"                 '[ ! -f mvs/HERC01.GOOD.JCL/FAILME ]'
+
 echo "== a partial export keeps the rest of the manifest"
 # a dataset of its own, so the check does not depend on what earlier steps left behind
 mkdir -p "$FAKE/HERC01.PARTIAL.JCL"

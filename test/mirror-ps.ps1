@@ -288,6 +288,34 @@ catch { Write-Output ('  (put failed: ' + $_.Exception.Message + ')') }
 Check 'put verifies a CRLF local file' ($null -ne $r2)
 Check 'host copy keeps the edit' (([IO.File]::ReadAllText((Join-Path $fake 'HERC01.PRACTICE.JCL/FIRST'))).Contains('EDITED ON WINDOWS'))
 
+# ------------------------------------------------------------- forget cannot escape the mirror
+Check 'an id with a member is accepted' (Test-MirrorId 'HERC01.JCL/A')
+Check 'a ../ id is not an id' (-not (Test-MirrorId '../VICTIM'))
+Check 'an absolute path is not an id' (-not (Test-MirrorId '/tmp/X'))
+Check 'a rooted Windows path is not an id' (-not (Test-MirrorId 'C:/X'))
+Check 'a normal id stays inside the mirror' (Test-InsideMirror 'HERC01.PRACTICE.JCL/FIRST')
+Check 'a rooted path does not' (-not (Test-InsideMirror ([IO.Path]::Combine($work, 'ESCAPE'))))
+
+# end to end: a file one level above the mirror must survive `forget ../VICTIM`
+$outer = Join-Path $work 'VICTIM'
+Set-Content -Path $outer -Value 'secret'
+$exe = (Get-Process -Id $PID).Path
+$cli = Join-Path $here 'bin/mvs.ps1'
+Push-Location $proj
+$outTrav = & $exe -NoProfile -File $cli forget '../VICTIM' --to (Join-Path $proj 'mvs') 2>&1
+$rcTrav = $LASTEXITCODE
+Pop-Location
+Check 'a ../ path makes the CLI fail' ($rcTrav -ne 0)
+Check 'the file above the mirror survives' (Test-Path $outer)
+
+Push-Location $proj
+$abs = Join-Path $work 'ABS.VICTIM'; Set-Content -Path $abs -Value 'secret'
+$null = & $exe -NoProfile -File $cli forget $abs --to (Join-Path $proj 'mvs') 2>&1
+$rcAbs = $LASTEXITCODE
+Pop-Location
+Check 'an absolute path makes the CLI fail' ($rcAbs -ne 0)
+Check 'that file survives too' (Test-Path $abs)
+
 # ------------------------------------------------- a member that takes the connection down
 # The host drops the TLS session mid-transfer; s3270 is dead, so every later Transfer would say
 # just "error". That member is skipped, the session is re-established, the rest still arrives.

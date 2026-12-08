@@ -880,6 +880,26 @@ function Invoke-MirrorSync([string]$include, [string]$exclude, [bool]$force, [bo
 }
 
 # ------------------------------------------------------------------ forget
+# An id is a dataset name or DS/MEMBER - nothing else may become a filesystem path.
+function Test-MirrorId([string]$id) {
+    if (-not $id) { return $false }
+    return ($id -match '^[A-Z@#$][A-Z0-9@#$]{0,7}(\.[A-Z@#$][A-Z0-9@#$]{0,7})*(/[A-Z0-9@#$]{1,8})?$')
+}
+
+# Where a delete would actually happen: the directory of the target, with symlinks resolved.
+# [IO.Path]::Combine returns the *second* argument when it is rooted, so an absolute id would
+# otherwise name a path anywhere on the machine.
+function Test-InsideMirror([string]$id) {
+    $rootFull = [IO.Path]::GetFullPath($script:M.Root)
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $rel = $id -replace '/', $sep
+    $full = [IO.Path]::GetFullPath([IO.Path]::Combine($rootFull, $rel))
+    $dir = [IO.Path]::GetDirectoryName($full)
+    if (-not $dir) { return $false }
+    if ($dir -eq $rootFull) { return $true }
+    return $dir.StartsWith($rootFull + $sep)
+}
+
 function Invoke-MirrorForget([string[]]$items, [bool]$keepLocal, [bool]$ignore, [bool]$dryRun) {
     Initialize-Mirror ''
     Assert-Manifest
@@ -898,6 +918,12 @@ function Invoke-MirrorForget([string[]]$items, [bool]$keepLocal, [bool]$ignore, 
             else { $id = $v }
         }
         if (-not $id) { Emit-Error ("forget: cannot resolve {0}" -f $a) 3 }
+        if (-not (Test-MirrorId $id)) {
+            Emit-Error ("forget: '{0}' is not a dataset or member of the mirror" -f $a) 2
+        }
+        if (-not (Test-InsideMirror $id)) {
+            Emit-Error ("forget: refusing to touch '{0}' - it resolves outside {1}" -f $a, $script:M.Root) 2
+        }
         $ids += $id
     }
 

@@ -48,6 +48,26 @@ _mf_mkdir_tmp() {
 
 _mf_cleanup_tmp() { [ -n "$MIRROR_TMP" ] && rm -rf "$MIRROR_TMP"; MIRROR_TMP=""; }
 
+# An id is a dataset name or DS/MEMBER - nothing else may become a filesystem path.
+_mf_valid_id() {
+  printf '%s' "$1" | grep -qE '^[A-Z@#$][A-Z0-9@#$]{0,7}(\.[A-Z@#$][A-Z0-9@#$]{0,7})*(/[A-Z0-9@#$]{1,8})?$'
+}
+
+# Where a delete would actually happen: the directory of the target, with symlinks resolved.
+# `rm` refuses . and .. on its own, but "../NAME" still resolves, so containment has to be
+# checked rather than assumed. The final component is not resolved: deleting a symlink inside
+# the mirror removes the link, not its target.
+_mf_inside_mirror() { # <relative id>
+  local root_real dir_real
+  root_real=$(realpath -m -- "$MVS_MIRROR" 2>/dev/null) || return 1
+  dir_real=$(realpath -m -- "$MVS_MIRROR/$1" 2>/dev/null) || return 1
+  dir_real=$(dirname -- "$dir_real")
+  case "$dir_real" in
+    "$root_real"|"$root_real"/*) return 0 ;;
+  esac
+  return 1
+}
+
 mirror_init() { # mirror_init [root]
   [ -n "${1:-}" ] && MVS_MIRROR="$1"
   case "$MVS_MIRROR" in
@@ -1008,6 +1028,21 @@ cmd_forget() {
       esac
     fi
     [ -n "$raw" ] || { echo "forget: cannot resolve $a" >&2; rm -f "$forget_list"; exit 3; }
+    if ! _mf_valid_id "$raw"; then
+      echo "forget: '$a' is not a dataset or member of the mirror" >&2
+      rm -f "$forget_list"
+      exit 2
+    fi
+    if [ ! -f "$MVS_MIRROR/$raw" ] && [ ! -d "$MVS_MIRROR/$raw" ] && [ -e "$MVS_MIRROR/$raw" ]; then
+      echo "forget: '$a' is outside the mirror" >&2
+      rm -f "$forget_list"
+      exit 2
+    fi
+    if ! _mf_inside_mirror "$raw"; then
+      echo "forget: refusing to touch '$a' - it resolves outside $MVS_MIRROR" >&2
+      rm -f "$forget_list"
+      exit 2
+    fi
     printf '%s\n' "$raw" >> "$forget_list"
   done
 

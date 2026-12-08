@@ -173,6 +173,11 @@ verified), or a single IDCAMS `LISTCAT` job. Not needed for v1.
 ## Decisions (locked)
 
 1. **Mirror root**: configurable subfolder, default `mvs/` (`mirror_root = "mvs"`).
+1b. **`forget` only ever touches the mirror.** The argument is resolved to a dataset or
+   `DS/MEMBER` id and validated as one; `../x`, an absolute path or a symlinked directory that
+   points outside the mirror is refused with exit 2, before anything is deleted or recorded.
+   A path *inside* the mirror is still accepted (that is what `:MvsForget` on a buffer passes).
+
 2. **Auto-save (opt in)**: `mirror_autosave = true` makes `:w` on a mirrored file upload it. The
    default is `false`: saving is local, and pushing is explicit — `:MvsPush` (`<leader>mp`, or
    `:MvsPush!` to force), which saves the buffer first and skips the transfer when the manifest
