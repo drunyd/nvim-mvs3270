@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.14.1"
+M.version = "0.14.2"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -627,9 +627,14 @@ function M.pick_from_host(mask, opts, on_done)
     datasets = function(cb)
       M.list(mask, function(res, err, code)
         if not res then return cb(nil, err or code) end
+        -- `mvs list --json` is a bare array; `export --list --json` is {"datasets":[…]}
+        local list = res
+        if type(res) == "table" and res.datasets then list = res.datasets end
         local rows = {}
-        for _, d in ipairs(res.datasets or {}) do
-          table.insert(rows, { name = d.name, kind = d.kind, recfm = d.recfm, skipped = d.skipped })
+        for _, d in ipairs(list or {}) do
+          if type(d) == "table" and d.name then
+            table.insert(rows, { name = d.name, kind = d.kind, recfm = d.recfm, skipped = d.skipped })
+          end
         end
         cb(rows, nil)
       end)

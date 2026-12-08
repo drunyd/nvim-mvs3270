@@ -105,10 +105,22 @@ function M.open(opts)
     if opts.focus then vim.api.nvim_set_current_win(state.win) end
     return state.win
   end
+  -- A split needs a normal window: when the command was started from a floating one (the
+  -- picker, a prompt), split from the last normal window instead of failing.
+  local target = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_get_config(target).relative ~= "" then
+    target = nil
+    local cur = vim.api.nvim_get_current_win()
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(w).relative == "" then target = w; break end
+    end
+    vim.api.nvim_set_current_win(cur)
+    if not target then return nil end   -- nothing to split: the log still records everything
+  end
   -- enter = false: the split appears, but the cursor stays where it was
   local win = vim.api.nvim_open_win(buf, opts.focus and true or false, {
     split = "below",
-    win = vim.api.nvim_get_current_win(),
+    win = target,
   })
   vim.api.nvim_win_set_height(win, opts.height or 8)
   vim.wo[win].number = false

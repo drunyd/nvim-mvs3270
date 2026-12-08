@@ -207,7 +207,9 @@ function M.pick(opts, on_done)
     if st.level == 1 then
       for _, name in ipairs(visible()) do
         local r = info[name] or {}
-        local note = r.note or ("%s %s"):format(r.kind or "", r.recfm or "")
+        local note = r.note or ""
+        if note == "" and r.recfm then note = ("%s %s"):format(r.kind or "", r.recfm) end
+        if note == "" and r.kind and r.kind ~= "NONVSAM" then note = r.kind end
         if st.want[name] == "some" then
           local rej, n = st.rejected[name] or {}, #(st.members[name] or {})
           local kept = n
@@ -293,11 +295,6 @@ function M.pick(opts, on_done)
   local function drill()
     local name = current()
     if not name then return end
-    local r = info[name] or {}
-    if r.kind ~= "PO" then
-      vim.notify(name .. " is not partitioned - no members", vim.log.levels.INFO)
-      return
-    end
     if st.members[name] then
       st.level, st.ds, st.sel = 2, name, 1
       st.filter = ""
@@ -307,6 +304,12 @@ function M.pick(opts, on_done)
       if not names then
         vim.notify(("members of %s: %s"):format(name, err or "?"), vim.log.levels.ERROR)
         return
+      end
+      if #names == 0 then
+        -- a sequential dataset: nothing to drill into
+        vim.notify(("%s has no members"):format(name), vim.log.levels.INFO)
+        st.members[name] = names
+        return render()
       end
       st.members[name] = names
       st.rejected[name] = {}

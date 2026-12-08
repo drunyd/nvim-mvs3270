@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.2
+
+- **Fixed: the mask picker said "(nothing matches)" for every mask.** `mvs list --json` is a bare
+  array, while `export --list --json` wraps it in `{"datasets":[…]}`; the picker only looked at
+  `.datasets`. It now accepts both shapes. This is why `a` in `:MvsStage` → `<CR>` on `HERC01.*`
+  came back empty while `:MvsExport` worked.
+- **Fixed: `l` refused to drill into a PDS.** It required `kind == "PO"`, but `list` reports
+  `NONVSAM` for every dataset (that is the catalog entry type, not the DSORG). It now simply asks
+  for the members and says `"<ds> has no members"` for a sequential dataset.
+- **Fixed: the task log crashed when a command started from a floating window**
+  (`Cannot split a floating window`) — e.g. listing from the picker. It now splits from the last
+  normal window, and does nothing at all when there is none (the log still records everything).
+- New test `test/pick_from_host.lua` pins the bare-array shape, the drill-in and the accept.
+
 ## 0.14.1
 
 - README install is now one generic lazy.nvim spec: `lazy = false`, `main = "mvs3270"`,

@@ -75,6 +75,11 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/filetype.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== mask picker reads the CLI's list (bare array)"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/pick_from_host.lua')" -c 'qa!' || fail=1
+
+echo
 echo "== picker (two levels: datasets, then members)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/picker_two_level.lua')" -c 'qa!' || fail=1

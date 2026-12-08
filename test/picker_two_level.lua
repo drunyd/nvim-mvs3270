@@ -67,9 +67,9 @@ r = drive("ljx<CR>")
 check("clearing inside the dataset un-selects only that dataset",
   r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
 
--- `l` on a sequential dataset does nothing (no members)
+-- `l` on a dataset with no members says so and keeps the list as it is
 r = drive("xjj<Space>l<CR>")
-check("l on a PS leaves the picker where it was", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
+check("l on a sequential dataset stays on the list", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.PROCLIB")
 
 -- cancel
 r = drive("q")
