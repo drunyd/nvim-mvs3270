@@ -94,6 +94,14 @@ function M.show_config()
     ("two_phase  : %s"):format(tostring(M.config.two_phase)),
     ("backup     : %s"):format(tostring(M.config.backup)),
   }
+  -- the commands this build actually registers: never a stale list to maintain by hand
+  local cmds = {}
+  for name in pairs(vim.api.nvim_get_commands({})) do
+    if name:match("^Mvs%a") then table.insert(cmds, name) end
+  end
+  table.sort(cmds)
+  table.insert(rows, "")
+  table.insert(rows, ("commands   : %d - %s"):format(#cmds, table.concat(cmds, " ")))
   local b = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(b, 0, -1, false, rows)
   vim.bo[b].filetype = "mvslog"

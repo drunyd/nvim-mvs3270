@@ -59,74 +59,72 @@ added without touching the plugin (`docs/CLI.md` §7).
 | Host | anything with IND$FILE and TSO; verified on TK4- and TK5 (MVS 3.8j), and TN3270E over TLS (port 992) |
 
 The plugin picks the helper CLI by platform (`cli_kind = auto`); Windows setup is described in
-[`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (v0.8.0), including the
-project mirror, `recover` and the logon route - and they share the manifest format, so a project
-mirrored on Linux can be pushed from Windows.
+[`docs/WINDOWS.md`](docs/WINDOWS.md). Both implementations are at parity (same JSON, same exit
+codes, same events) including the project mirror, `recover` and the logon route - and they share
+the manifest format, so a project mirrored on Linux can be pushed from Windows.
 
 Check with `:MvsHealth` — it reports `s3270 not found in PATH` rather than failing silently.
 
 ## Install
 
-Minimal lazy.nvim spec — everything else can come from `.mvs3270`:
+One spec, no version pin, no command list:
 
 ```lua
 {
   "drunyd/nvim-mvs3270",
-  version = "^0.12",             -- latest tag series; omit it to follow `main`
-  main = "mvs3270",              -- -> require("mvs3270").setup(opts)
-  opts = {},
+  lazy = false,                 -- load at startup: every :Mvs* command just exists
+  main = "mvs3270",             -- -> require("mvs3270").setup(opts)
+  opts = {},                    -- host/user/pass and everything else: .mvs3270
 }
 ```
 
-Full spec, the form used in a LazyVim config (commands are stubbed by lazy and load the plugin on
-first use, keymaps included):
+Why it is this small, and why it does not need editing when a command is added:
+
+- **No `version`** — you follow `main`, so you always get the newest releases.
+- **No `cmd = { … }`** — that list is exactly what goes stale. The plugin ships its commands in
+  `plugin/mvs3270.lua`; with `lazy = false` lazy.nvim sources it at startup, so *all* commands
+  (including ones added later) are registered without naming them anywhere.
+- **No `keys = { … }`** either. Adding one is fine, but keep it in your own config: a keymap is
+  your preference, not an install step, and the plugin's commands never depend on it.
+
+`opts = {}` is enough for a project with a `.mvs3270` file (see [Configuration](#configuration)).
+Everything is lazy-safe: the commands do the work on demand, and bulk operations open
+`:MvsTasks` by themselves.
+
+Developing against a checkout instead:
 
 ```lua
-return {
-  {
-    "drunyd/nvim-mvs3270",
-    version = "^0.12",           -- 0.12.x = task log + safe cancel, import, TLS, login scripts
-    main = "mvs3270",
-    cmd = {
-      "MvsList", "MvsEdit", "MvsWrite", "MvsDiff", "MvsMessages",
-      "MvsInfo", "MvsDelete", "MvsTso", "MvsSubmit", "MvsConsole",
-      "MvsExport", "MvsStatus", "MvsSync", "MvsPut", "MvsForget", "MvsStage",
-      "MvsTasks", "MvsConfig", "MvsReload", "MvsHealth",
-    },
-    keys = {
-      { "<leader>m",  "",                    desc = "+mvs" },
-      -- one member at a time
-      { "<leader>ml", "<cmd>MvsList<cr>",    desc = "List datasets (mask)" },
-      { "<leader>me", "<cmd>MvsEdit<cr>",    desc = "Edit member" },
-      { "<leader>mw", "<cmd>MvsWrite<cr>",   desc = "Write member to MVS" },
-      { "<leader>mD", "<cmd>MvsDiff<cr>",    desc = "Diff vs host copy" },
-      { "<leader>mm", "<cmd>MvsMessages<cr>",desc = "Last operation messages" },
-      { "<leader>mi", "<cmd>MvsInfo<cr>",    desc = "Dataset attributes" },
-      -- project mirror
-      { "<leader>mg", "<cmd>MvsExport<cr>",  desc = "Bulk get (pick datasets/members)" },
-      { "<leader>ms", "<cmd>MvsStatus<cr>",  desc = "Local changes vs manifest" },
-      { "<leader>mp", "<cmd>MvsSync<cr>",    desc = "Bulk put (pick changed files)" },
-      { "<leader>mu", "<cmd>MvsPut<cr>",     desc = "Push current file" },
-      { "<leader>mF", "<cmd>MvsForget<cr>",  desc = "Forget a mirrored file/dataset" },
-      { "<leader>mU", "<cmd>MvsStage<cr>",  desc = "Stage panel (files from the laptop)" },
-      { "<leader>mX", "<cmd>MvsDelete<cr>",  desc = "Delete a member" },
-      { "<leader>mO", "<cmd>MvsConsole<cr>", desc = "MVS console command" },
-      { "<leader>mr", "<cmd>MvsReload<cr>",  desc = "Reload .mvs3270" },
-      -- the rest
-      { "<leader>mt", "<cmd>MvsTso<cr>",     desc = "Run TSO command" },
-      { "<leader>mj", "<cmd>MvsSubmit<cr>",  desc = "Submit JCL deck" },
-      { "<leader>mc", "<cmd>MvsConfig<cr>",  desc = "mvs3270 config" },
-      { "<leader>mh", "<cmd>MvsHealth<cr>",  desc = "Connection check" },
-      { "<leader>mT", "<cmd>MvsTasks<cr>",   desc = "Task log (progress / cancel)" },
-    },
-    opts = {},                   -- == require("mvs3270").setup({})
+{ dir = "~/projects/mainframe/nvim-mvs3270", name = "nvim-mvs3270", dev = true, lazy = false }
+```
+
+### Optional: keymaps
+
+If you want keymaps, put them next to the spec. They are the only part that mentions a command
+name — and only because you chose the key:
+
+```lua
+{
+  "drunyd/nvim-mvs3270",
+  lazy = false,
+  main = "mvs3270",
+  opts = {},
+  keys = {
+    { "<leader>ml", "<cmd>MvsList<cr>",   desc = "MVS: list datasets" },
+    { "<leader>mg", "<cmd>MvsExport<cr>", desc = "MVS: bulk get" },
+    { "<leader>mp", "<cmd>MvsSync<cr>",   desc = "MVS: push changes" },
+    { "<leader>mU", "<cmd>MvsStage<cr>",  desc = "MVS: stage panel" },
+    { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
   },
 }
 ```
 
-That is the whole spec — bulk work opens the `:MvsTasks` split by itself, and the plugin appends a
-one-line task status to the default `statusline`. With **lualine** (LazyVim's default) the global
-statusline is replaced, so add the same function as a component:
+`:MvsConfig` lists the resolved settings and the plugin version, and `:MvsTasks` shows what is
+running — neither needs setup.
+
+### Statusline (lualine)
+
+The plugin appends a one-line task status to the default `statusline`. With **lualine**
+(LazyVim's default) the global statusline is replaced, so add the same function as a component:
 
 ```lua
 -- lua/plugins/lualine.lua  (or wherever lualine is configured)
@@ -139,41 +137,6 @@ return {
       return require("mvs3270").status_line()   -- "" when idle
     end)
   end,
-}
-```
-
-> **Pin the right series.** `version = "^0.2"` stops at 0.2.x, which has **no PowerShell CLI**;
-> `^0.3` has no project mirror; `^0.4` does not understand TK5/ISPF; `^0.6` has no `forget` and no
-> logon route; `^0.7` has no `alloc`; `^0.8` has no local-file import and no JCL dataset
-> creation; `^0.9`/`^0.10` have no login scripts, TLS names or `:MvsTasks`. Use `^0.12` (or drop
-> `version`).
-
-Developing locally, point lazy at the checkout instead:
-
-```lua
-{ dir = "~/projects/mainframe/nvim-mvs3270", name = "nvim-mvs3270", dev = true }
-```
-
-### Smallest useful config (no LazyVim)
-
-```lua
--- lua/plugins/mvs.lua  (lazy.nvim) - or paste the require() into init.lua
-return {
-  {
-    "drunyd/nvim-mvs3270",
-    version = "^0.12",
-    main = "mvs3270",
-    cmd = { "MvsList", "MvsEdit", "MvsWrite", "MvsExport", "MvsStatus",
-            "MvsSync", "MvsPut", "MvsStage", "MvsTasks", "MvsConfig", "MvsHealth" },
-    keys = {
-      { "<leader>me", "<cmd>MvsEdit<cr>",   desc = "MVS: edit member" },
-      { "<leader>mg", "<cmd>MvsExport<cr>", desc = "MVS: bulk get" },
-      { "<leader>mu", "<cmd>MvsStage<cr>", desc = "MVS: stage panel" },
-      { "<leader>mp", "<cmd>MvsSync<cr>",   desc = "MVS: push changes" },
-      { "<leader>mT", "<cmd>MvsTasks<cr>",  desc = "MVS: task log" },
-    },
-    opts = {},          -- host/user/pass and everything else: .mvs3270
-  },
 }
 ```
 
@@ -798,12 +761,14 @@ The plugin appends that item to the default `statusline` by itself (`statusline 
 
 ## Commands
 
+Run **`:MvsConfig`** to see the list this build actually registers (`commands : N - Mvs…`). That
+is the authoritative answer and it never goes stale; the table below is just orientation.
+
 | Command | Does |
 |---|---|
 | `:MvsList [mask]` | dataset picker → member picker → opens a buffer |
 | `:MvsEdit DS(MEMBER)` | open a member directly |
-| `:MvsWrite` / `:w` | upload: conflict guard + two-phase + backup |
-| `:MvsWrite!` | upload ignoring the conflict guard |
+| `:MvsWrite` / `:w` | upload: conflict guard + two-phase + backup (`!` ignores the guard) |
 | `:MvsDiff` | unified diff of buffer vs host copy |
 | `:MvsMessages` | diagnostics of the last operation + host console tail |
 | `:MvsInfo DS` | RECFM / LRECL / BLKSIZE / DSORG / volume |
@@ -811,21 +776,20 @@ The plugin appends that item to the default `statusline` by itself (`statusline 
 | `:MvsTso "CMD"` | run a TSO command, output in a scratch window |
 | `:MvsSubmit [file]` | submit a JCL deck through the 3505 card reader |
 | `:MvsConsole "/d a,l"` | MVS console command via the Hercules HTTP console |
-| `:MvsExport [mask]` | bulk get: pick datasets/members, download into the mirror |
+| `:MvsExport [mask]` | bulk get: pick datasets (`l` = into a PDS), download into the mirror |
 | `:MvsStatus` | local mirror vs manifest (modified / new / missing / clean) |
 | `:MvsSync` / `:MvsSync!` | bulk put: pick changed files, push in one session |
 | `:MvsPut [file]` / `:MvsPut!` | push one mirrored file |
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsStage` | stage panel: the plan from your folder, `r` checks the host, one `<CR>` to push |
 | `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
+| `:MvsConfig` | effective configuration, mirror root, and the commands this build has |
+| `:MvsReload` | re-read `.mvs3270` |
+| `:MvsHealth` | connection/logon check (`ok (2000ms)`) |
 
 Creating a dataset is deliberately **not** a plugin command: `mvs alloc HERC01.NEW.PDS --like
-HERC01.PRACTICE.JCL` catalogues it (TSO `ALLOCATE … NEW CATALOG`) and then `mvs export` registers
-it in the mirror. Importing a tree of local files into new datasets is the open TODO
-(`docs/TODO.md` item 1).
-| `:MvsConfig` | effective configuration, mirror root and its source |
-| `:MvsReload` | re-read `.mvs3270` |
-| `:MvsHealth` | connection/logon check (reports `worker` or `attach` mode) |
+HERC01.PRACTICE.JCL` catalogues it (TSO `ALLOCATE … NEW CATALOG`), then `mvs export` registers it
+in the mirror — or just drop a folder named like the dataset into the mirror and use `:MvsStage`.
 
 ## Keybindings
 
