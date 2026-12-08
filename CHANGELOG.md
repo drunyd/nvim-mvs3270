@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.4
+
+- **Fixed: toggling in the picker jumped to the top of the list**, which made `<Space>` look like
+  it did nothing (the mark changed on a row you were no longer looking at). Every redraw reset the
+  cursor to line 1; the cursor is now kept where it is, and only `l`/`h` (drill/back) and a filter
+  change move it deliberately.
+
 ## 0.14.3
 
 - **Fixed: the `*` mark could not be turned off.** The toggle read

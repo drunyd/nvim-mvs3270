@@ -81,6 +81,30 @@ check("t twice un-picks it again", r ~= nil and #r.ids == 0)
 r = drive("xt<CR>")
 check("t picks after x", r ~= nil and #r.ids == 1 and r.ids[1] == "HERC01.JCL")
 
+-- the cursor stays where it is: toggling row 3 must not jump back to the top
+local function drive_cursor(keys, want_line)
+  local got, closed
+  picker.pick({ title = "cursor", datasets = function(cb) cb(DATASETS, nil) end,
+    members = function(ds, cb) cb(MEMBERS[ds] or {}, nil) end }, function(sel) got = sel; closed = true end)
+  vim.wait(2000, function() return picker_win() ~= nil end, 20)
+  local w = picker_win()
+  if w then vim.api.nvim_set_current_win(w) end
+  vim.wait(300, function() return false end, 50)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "x", false)
+  local line = w and vim.api.nvim_win_get_cursor(w)[1]
+  return got, closed, line
+end
+
+local _, closed3, line3 = drive_cursor("jj<Space>")
+check("toggling keeps the cursor on the row", line3 == 3)
+check("and the picker is still open", not closed3)
+local pw = picker_win()
+if pw then
+  pcall(vim.api.nvim_set_current_win, pw)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "x", false)
+  vim.wait(2000, function() return picker_win() == nil end, 20)
+end
+
 -- the legend explains the marks
 local found = nil
 picker.pick({ title = "legend", datasets = function(cb) cb(DATASETS, nil) end,

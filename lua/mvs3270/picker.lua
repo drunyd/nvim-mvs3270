@@ -144,7 +144,8 @@ end
 --   want[ds] = "some"      drilled in, a subset is picked (rejected[ds][member] = true)
 --   want[ds] = false/nil   not selected
 local function new_state()
-  return { level = 1, ds = nil, filter = "", want = {}, rejected = {}, members = {}, sel = 1 }
+  return { level = 1, ds = nil, filter = "", want = {}, rejected = {}, members = {}, sel = 1,
+           jump = false }
 end
 
 --- ids/exclude for the CLI, from the picker state.
@@ -254,8 +255,18 @@ function M.pick(opts, on_done)
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
-    -- level 2 has a header line: the cursor belongs on the first member
-    local idx = math.max(1, math.min((st.level == 2 and st.sel + 1 or st.sel), #lines))
+    -- Stay on the row the user is on: re-rendering used to put the cursor back on line 1, so
+    -- toggling a row looked like "nothing happened, the list jumped to the top".
+    local base = 0
+    if st.jump then
+      st.jump = false
+      base = (st.level == 2) and 2 or 1          -- level 2 line 1 is the "N members" header
+    else
+      local cur = (win and vim.api.nvim_win_is_valid(win))
+        and vim.api.nvim_win_get_cursor(win)[1] or 1
+      base = cur
+    end
+    local idx = math.max(1, math.min(base, #lines))
     pcall(vim.api.nvim_win_set_cursor, win, { idx, 0 })
   end
 
@@ -306,7 +317,7 @@ function M.pick(opts, on_done)
     local name = current()
     if not name then return end
     if st.members[name] then
-      st.level, st.ds, st.sel = 2, name, 1
+      st.level, st.ds, st.sel, st.jump = 2, name, 1, true
       st.filter = ""
       return render()
     end
@@ -324,7 +335,7 @@ function M.pick(opts, on_done)
       st.members[name] = names
       st.rejected[name] = {}
       if st.want[name] == false or st.want[name] == nil then st.want[name] = false end
-      st.level, st.ds, st.sel = 2, name, 1
+      st.level, st.ds, st.sel, st.jump = 2, name, 1, true
       st.filter = ""
       render()
     end)
@@ -348,7 +359,7 @@ function M.pick(opts, on_done)
 
   local function back()
     if st.level ~= 2 then return end
-    st.level, st.ds, st.sel = 1, nil, 1
+    st.level, st.ds, st.sel, st.jump = 1, nil, 1, true
     st.filter = ""
     render()
   end
@@ -357,7 +368,7 @@ function M.pick(opts, on_done)
     vim.ui.input({ prompt = "filter: ", default = st.filter }, function(input)
       if input == nil then return end
       st.filter = input
-      st.sel = 1
+      st.sel, st.jump = 1, true
       render()
     end)
   end
