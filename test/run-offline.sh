@@ -49,6 +49,11 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/tasks.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== empty project (no .mvs3270): the panels open without a password"
+nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
+     -c "lua dofile('$HERE/test/empty_project.lua')" -c 'qa!' || fail=1
+
+echo
 echo "== :MvsStage panel (fake CLI)"
 nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/stage_panel.lua')" -c 'qa!' || fail=1

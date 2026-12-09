@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.17.3"
+M.version = "0.17.4"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -234,6 +234,25 @@ local function with_pass(fn)
   return function(...)
     M.maybe_reload()
     if not ensure_pass() then return end
+    return fn(...)
+  end
+end
+
+--- Like with_pass, but only asks for the password when this call really needs a session.
+--- `mvs stage` and `mvs backup --plan` are local: they must work in a project with no
+--- .mvs3270 at all, without a prompt (that used to fail with "no password supplied").
+local function with_pass_when(needs, fn)
+  return function(...)
+    M.maybe_reload()
+    if needs(...) and not ensure_pass() then
+      -- tell the caller rather than returning silently, so a panel can say what happened
+      local args = { ... }
+      local cb = args[#args]
+      if type(cb) == "function" then
+        cb(nil, "no password supplied (this step needs the host)", 3)
+      end
+      return
+    end
     return fn(...)
   end
 end
@@ -528,7 +547,8 @@ M.export_run = with_pass(function(mask, ids, opts, cb)
   end)
 end)
 
-M.status = with_pass(function(opts, cb)
+M.status = with_pass_when(function(opts) return type(opts) == "table" and opts.remote == true end,
+  function(opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
   local args = { "status", "--to", M.mirror_dir() }
@@ -575,7 +595,8 @@ end
 
 --- The upload plan for the mirror folder (same as `mvs stage`).
 --- The plan for the mirror folder. Local by default (no session); opts.check asks the host.
-M.stage = with_pass(function(opts, cb)
+M.stage = with_pass_when(function(opts) return type(opts) == "table" and opts.check == true end,
+  function(opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
   local args = { "stage", "--to", M.mirror_dir() }
@@ -585,7 +606,7 @@ M.stage = with_pass(function(opts, cb)
     if not res then return cb(nil, err, code) end
     cb(res, nil, 0)
   end)
-end)
+  end)
 
 --- Apply the plan: `mvs stage --go` for the given ids (datasets and DS/MEMBER), creating
 --- what is missing.
@@ -883,7 +904,8 @@ end
 --- The backup plan: the manifest's datasets with the target this run would use, and the
 --- backups already recorded. One LISTC on the host, so it is quick.
 --- opts: { check = bool, save = bool, include = "ID@TARGET=w,…" }
-M.backup_targets = with_pass(function(opts, cb)
+M.backup_targets = with_pass_when(function(opts) return type(opts) == "table" and opts.check == true end,
+  function(opts, cb)
   if type(opts) == "function" then opts, cb = {}, opts end
   opts = opts or {}
   local args = { "backup", "--plan", "--to", M.mirror_dir() }
@@ -900,7 +922,7 @@ M.backup_targets = with_pass(function(opts, cb)
     cb({ root = res.root, suffix = res.suffix, rows = rows, backups = res.backups or {},
          checked = res.checked }, nil, 0)
   end)
-end)
+  end)
 
 --- Backups of one dataset found on the host (below it, matching the suffix pattern).
 M.backup_list = with_pass(function(ds, cb)
