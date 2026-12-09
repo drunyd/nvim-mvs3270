@@ -40,11 +40,25 @@ function Get-MirrorRelativeRoot {
 
 function Test-ManifestPresent { return (Test-Path $script:M.Manifest) }
 
-function Assert-Manifest {
-    if (-not (Test-ManifestPresent)) {
-        Emit-Error ("no manifest at {0} - run 'mvs export <mask>' first" -f $script:M.Manifest) 2
+# A project where nothing has been mirrored yet is not an error: an absent manifest is an empty
+# mirror, and the first write creates it.
+function Ensure-Manifest {
+    if (Test-ManifestPresent) { return }
+    if (-not $script:M.Manifest) { Initialize-Mirror '' }
+    $empty = @{
+        Root = (Get-MirrorRelativeRoot)
+        Datasets = New-Object System.Collections.ArrayList
+        Files    = New-Object System.Collections.ArrayList
+        Skipped  = New-Object System.Collections.ArrayList
+        Ignored  = New-Object System.Collections.ArrayList
+        Backups  = New-Object System.Collections.ArrayList
+        Plan     = New-Object System.Collections.ArrayList
     }
+    Write-MirrorManifest $empty
+    Add-Log ('created an empty manifest at ' + $script:M.Manifest)
 }
+
+function Assert-Manifest { Ensure-Manifest }
 
 # ------------------------------------------------------------------ manifest
 # The manifest is line-oriented on purpose: the bash side parses it with fixed patterns and
@@ -86,18 +100,18 @@ function Read-MirrorManifest {
             $ok = -not ($t -match '"ok":\s*false')
             [void]$state.Backups.Add(@{ Id = (Get-JsonField $t 'id'); To = (Get-JsonField $t 'to')
                                         At = (Get-JsonField $t 'at'); Job = (Get-JsonField $t 'job'); Ok = $ok })
-        } elseif ($t.StartsWith('{"id"')) {
-            [void]$state.Files.Add(@{
-                Id = (Get-JsonField $t 'id'); Ds = (Get-JsonField $t 'ds')
-                Member = (Get-JsonField $t 'member'); Kind = (Get-JsonField $t 'kind')
-                Sha = (Get-JsonField $t 'sha256'); Bytes = (Get-JsonNumber $t 'bytes')
-                SyncedAt = (Get-JsonField $t 'synced_at') })
         } elseif ($t.StartsWith('{"id"') -and $t.Contains('"target": ') -and $t.Contains('"want": ')) {
             if (-not $state.ContainsKey('Plan')) { $state['Plan'] = New-Object System.Collections.ArrayList }
             $want = $true;  if ($t -match '"want":\s*false') { $want = $false }
             $exists = $false; if ($t -match '"exists":\s*true') { $exists = $true }
             [void]$state.Plan.Add(@{ Id = (Get-JsonField $t 'id'); Target = (Get-JsonField $t 'target')
                                      Want = $want; At = (Get-JsonField $t 'at'); Exists = $exists })
+        } elseif ($t.StartsWith('{"id"') -and $t.Contains('"ds": ')) {
+            [void]$state.Files.Add(@{
+                Id = (Get-JsonField $t 'id'); Ds = (Get-JsonField $t 'ds')
+                Member = (Get-JsonField $t 'member'); Kind = (Get-JsonField $t 'kind')
+                Sha = (Get-JsonField $t 'sha256'); Bytes = (Get-JsonNumber $t 'bytes')
+                SyncedAt = (Get-JsonField $t 'synced_at') })
         } elseif ($t.StartsWith('{"skipped"')) {
             [void]$state.Skipped.Add(@{ Id = (Get-JsonField $t 'skipped'); Reason = (Get-JsonField $t 'reason') })
         } elseif ($t.StartsWith('{"ignored"')) {
@@ -136,7 +150,7 @@ function Read-BackupPlan {
 }
 
 function Save-BackupPlan($rows) {
-    if (-not (Test-Path $script:M.Manifest)) { return }
+    Ensure-Manifest          # a fresh project has no manifest yet; saving the list creates it
     $state = Read-MirrorManifest
     $list = New-Object System.Collections.ArrayList
     foreach ($r in $rows) { [void]$list.Add($r) }

@@ -376,6 +376,25 @@ printf 'FB 80 800 PO\n' > "$FAKE/HERC01.EMPTY.JCL.attrs"
 check "an empty member exports fine"      '[ "$rc" = 0 ] && [ -f mvs/HERC01.EMPTY.JCL/BLANK ]'
 check "and is recorded in the manifest"   'grep -q "HERC01.EMPTY.JCL/BLANK" mvs/.mvs-mirror.json'
 
+echo "== a project with nothing mirrored yet (only .mvs3270)"
+mkdir -p "$WORK/fresh" && ( cd "$WORK/fresh" && printf 'user = HERC01\npass = x\n' > .mvs3270 )
+MVS="$HERE/bin/mvs"
+for c in stage status; do
+  ( cd "$WORK/fresh" && "$MVS" $c ) > "$WORK/fresh_$c.out" 2> "$WORK/fresh_$c.err"; rc=$?
+  check "mvs $c exits 0"                     '[ "$rc" = 0 ]'
+  check "mvs $c says nothing on stderr"      '[ ! -s "$WORK/fresh_$c.err" ]'
+done
+( cd "$WORK/fresh" && "$MVS" backup --plan ) > "$WORK/fresh_bk.out" 2> "$WORK/fresh_bk.err"; rc=$?
+check "mvs backup --plan exits 0"            '[ "$rc" = 0 ]'
+check "and says nothing on stderr"           '[ ! -s "$WORK/fresh_bk.err" ]'
+check "an empty manifest was created"        '[ -s "$WORK/fresh/mvs/.mvs-mirror.json" ]'
+check "with every section in it"             'python3 -c "import json;d=json.load(open(\"$WORK/fresh/mvs/.mvs-mirror.json\"));assert \"backups\" in d and \"backup_plan\" in d and d[\"files\"]==[]"'
+( cd "$WORK/fresh" && "$MVS" --json backup --plan --save --include 'HERC01.PLAN.JCL@HERC01.PLAN.JCL.X1' ) > /dev/null 2>&1
+( cd "$WORK/fresh" && "$MVS" --json backup --plan ) > "$WORK/fresh_plan.out" 2>&1
+check "a saved plan comes back after reopening" 'python3 -c "import json;d=json.load(open(\"$WORK/fresh_plan.out\"));assert len(d[\"rows\"])==1 and d[\"rows\"][0][\"id\"]==\"HERC01.PLAN.JCL\""'
+( cd "$WORK/fresh" && "$MVS" --json stage ) > "$WORK/fresh_json.out" 2>&1; rc=$?
+check "and the JSON is still valid"          '[ "$rc" = 0 ] && python3 -c "import json,sys;json.load(open(\"$WORK/fresh_json.out\"))"'
+
 echo "== forget cannot delete anything outside the mirror"
 OUTER="$WORK/VICTIM"; printf 'secret\n' > "$OUTER"
 ( cmd_forget '../VICTIM' ) > "$WORK/out_trav.txt" 2>&1; rc=$?

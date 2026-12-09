@@ -18,6 +18,7 @@ function Get-BackupSuffix {
     # strftime through .NET: %y %m %d %H %M are the ones anyone needs
     $now = Get-Date
     $s = $script:BackupSuffix
+    if (-not $s) { $s = 'D%y%m%d' }
     $s = $s -replace '%y', $now.ToString('yy')
     $s = $s -replace '%Y', $now.ToString('yyyy')
     $s = $s -replace '%m', $now.ToString('MM')

@@ -288,6 +288,45 @@ catch { Write-Output ('  (put failed: ' + $_.Exception.Message + ')') }
 Check 'put verifies a CRLF local file' ($null -ne $r2)
 Check 'host copy keeps the edit' (([IO.File]::ReadAllText((Join-Path $fake 'HERC01.PRACTICE.JCL/FIRST'))).Contains('EDITED ON WINDOWS'))
 
+# ------------------------------------- a project with nothing mirrored yet (only .mvs3270)
+# This is the class of bug that hit the panels: an unset flag reaching a [bool] parameter
+# ("Cannot convert value "" to type System.Boolean"), and "no manifest" being an error.
+$fresh = Join-Path $work 'fresh'
+New-Item -ItemType Directory -Path $fresh -Force | Out-Null
+Set-Content -Path (Join-Path $fresh '.mvs3270') -Value @('user = HERC01', 'pass = x')
+$exe = (Get-Process -Id $PID).Path
+$cliPS = Join-Path $here 'bin/mvs.ps1'
+$errFile = Join-Path $work 'fresh.err'
+Push-Location $fresh
+foreach ($cmd in @(@('stage'), @('status'), @('backup', '--plan'))) {
+    $null = & $exe -NoProfile -File $cliPS @cmd 2> $errFile
+    $rc = $LASTEXITCODE
+    $label = ($cmd -join ' ')
+    $errText = ''
+    if (Test-Path $errFile) { $errText = ((Get-Content $errFile -Raw) -as [string]) }
+    Check ("mvs.ps1 " + $label + " exits 0") ($rc -eq 0)
+    Check ("mvs.ps1 " + $label + " says nothing on stderr") ([string]::IsNullOrWhiteSpace($errText))
+}
+$json = & $exe -NoProfile -File $cliPS --json stage 2> $errFile
+$rcJson = $LASTEXITCODE
+Pop-Location
+Check 'mvs.ps1 --json stage is valid JSON' ($rcJson -eq 0 -and ($null -ne (ConvertFrom-Json ($json -join "`n"))))
+$manifest = Join-Path (Join-Path $fresh 'mvs') '.mvs-mirror.json'
+Check 'an empty manifest was created' (Test-Path $manifest)
+$parsed = $null
+try { $parsed = ConvertFrom-Json (Get-Content $manifest -Raw) } catch { }
+Check 'with every section in it' ($null -ne $parsed -and $null -ne $parsed.backups -and $null -ne $parsed.backup_plan -and $parsed.files.Count -eq 0)
+
+# the plan has to survive a save + reopen (records starting with {"id" are easy to misread)
+Push-Location $fresh
+$null = & $exe -NoProfile -File $cliPS --json backup --plan --save --include 'HERC01.PLAN.JCL@HERC01.PLAN.JCL.X1' 2>&1
+$after = & $exe -NoProfile -File $cliPS --json backup --plan 2>&1
+Pop-Location
+$afterObj = $null
+try { $afterObj = ConvertFrom-Json ($after -join "`n") } catch { }
+Check 'a saved plan comes back after reopening' ($null -ne $afterObj -and @($afterObj.rows).Count -eq 1 -and $afterObj.rows[0].id -eq 'HERC01.PLAN.JCL')
+Check 'an empty suffix falls back to the default pattern' ($null -ne $afterObj -and $afterObj.suffix -match '^D[0-9]{6}$')
+
 # ------------------------------------------------------------- forget cannot escape the mirror
 Check 'an id with a member is accepted' (Test-MirrorId 'HERC01.JCL/A')
 Check 'a ../ id is not an id' (-not (Test-MirrorId '../VICTIM'))

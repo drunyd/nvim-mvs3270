@@ -48,6 +48,15 @@ if (-not (Test-Path -LiteralPath $importLib)) {
 }
 . $importLib
 
+# Host-side dataset backups (IEBCOPY/IEBGENER). Same split as bash: lib/backup.sh.
+$backupLib = Join-Path (Join-Path $root 'lib') 'mvs3270-backup.ps1'
+if (-not (Test-Path -LiteralPath $backupLib)) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find the backup library at {0}" -f $backupLib))
+    [Console]::Error.WriteLine("  the checkout looks incomplete - run 'git pull --tags'")
+    exit 2
+}
+. $backupLib
+
 $script:Json = ($env:MVS_JSON -eq '1')
 $script:TwoPhase = $false
 $script:ExpectHash = ''
@@ -59,6 +68,14 @@ $script:ExcludeList = ''
 $script:MirrorTo = ''
 $script:ListOnly = $false
 $script:DryRun = $false
+# PowerShell cannot bind $null to a [bool] parameter ("Cannot convert value "" to type
+# System.Boolean"), so every flag has to start as a real boolean.
+$script:StageCheck = $false
+$script:StageGo = $false
+$script:BackupPlan = $false
+$script:BackupSave = $false
+$script:BackupList = ''
+$script:BackupSuffix = ''
 $script:KeepLocal = $false
 $script:NoIgnore = $false
 $script:RemoteCheck = $false
@@ -511,7 +528,7 @@ try {
             if ($script:StageGo) {
                 Invoke-Upload $script:SelectList $script:ExcludeList $script:MirrorTo $script:DryRun $script:Force
             } else {
-                Invoke-Stage $script:SelectList $script:ExcludeList $script:MirrorTo $script:StageCheck
+                Invoke-Stage $script:SelectList $script:ExcludeList $script:MirrorTo ([bool]$script:StageCheck)
             }
         }
         'alloc'   { if ($CmdArgs.Count -lt 1) { Emit-Error 'alloc needs a dataset name' 2 }

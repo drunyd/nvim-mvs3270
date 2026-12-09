@@ -98,12 +98,22 @@ _sha() { [ -f "$1" ] && sha256sum "$1" | awk '{print $1}' || echo "-"; }
 # ------------------------------------------------------------------ manifest I/O
 mirror_manifest_exists() { [ -s "$MVS_MANIFEST" ]; }
 
-mirror_need_manifest() {
-  if ! mirror_manifest_exists; then
-    echo "no manifest at $MVS_MANIFEST - run 'mvs export <mask>' first" >&2
-    exit 2
-  fi
+# A project where nothing has been mirrored yet is not an error: an absent manifest is an
+# empty mirror, and the first write creates it. (Before this, `mvs status`, `stage` and
+# `backup --plan` failed in a fresh project that only had a .mvs3270.)
+mirror_ensure_manifest() {
+  mirror_manifest_exists && return 0
+  _mf_mkdir_tmp
+  : > "$MIRROR_TMP/datasets.tsv"; : > "$MIRROR_TMP/files.tsv"
+  : > "$MIRROR_TMP/skipped.tsv";  : > "$MIRROR_TMP/ignored.tsv"
+  : > "$MIRROR_TMP/backups.tsv";  : > "$MIRROR_TMP/plan.tsv"
+  mirror_manifest_write
+  _mf_cleanup_tmp
+  _vlog "created an empty manifest at $MVS_MANIFEST"
+  return 0
 }
+
+mirror_need_manifest() { mirror_ensure_manifest; }
 
 # TSV: id <TAB> ds <TAB> member <TAB> kind <TAB> sha256 <TAB> bytes <TAB> synced_at
 # An empty member (sequential dataset) is written as "-": a tab is IFS whitespace, so
@@ -179,7 +189,7 @@ mirror_backup_plan() {
 
 # Replace the saved plan with the given TSV file (id, target, want, at, exists).
 mirror_backup_plan_save() { # <tsv>
-  mirror_manifest_exists || return 1
+  mirror_ensure_manifest
   _mf_mkdir_tmp
   mirror_datasets > "$MIRROR_TMP/datasets.tsv"
   mirror_files    > "$MIRROR_TMP/files.tsv"
@@ -194,7 +204,7 @@ mirror_backup_plan_save() { # <tsv>
 # Remember one backup in the manifest (id, target, job, ok). Rewrites the whole file: the
 # sections it does not touch are read back first, so nothing is lost.
 mirror_backup_record() { # <id> <to> <job> <ok>
-  mirror_manifest_exists || return 1
+  mirror_ensure_manifest
   _mf_mkdir_tmp
   mirror_datasets > "$MIRROR_TMP/datasets.tsv"
   mirror_files    > "$MIRROR_TMP/files.tsv"
