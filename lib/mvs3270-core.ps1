@@ -947,18 +947,25 @@ function Format-TransferOption([string]$name, [string]$value) {
     return ('{0}={1}' -f $name, $value)
 }
 
-# Windows: s3270 keeps the file it just wrote open for a moment, so an immediate read fails with
-# "the process cannot access the file". Wait until it is closed, then read with a retry.
-function Wait-FileReady([string]$path, [int]$timeoutMs = 3000) {
+# Windows: wc3270/s3270 keeps the file it just wrote open for a while (and wc3270's transfer
+# may still be running when the script action returns). Unless the file is read with a
+# matching share mode, an immediate read fails with "the process cannot access the file".
+# Wait for the transfer to reach keyboard unlock, then for the writer to release the file.
+function Wait-TransferUnlock([int]$timeoutMs = 30000) {
+    try { [void](Invoke-Action ('Wait({0},Unlock)' -f [int]($timeoutMs / 1000))) } catch { }
+}
+
+function Wait-FileReady([string]$path, [int]$timeoutMs = 15000) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     while ($true) {
         try {
-            $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            # FileShare.None only succeeds once every writer/reader handle is gone
+            $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
             $fs.Close(); $fs.Dispose()
             return $true
         } catch {
             if ((Get-Date) -gt $deadline) { return $false }
-            Start-Sleep -Milliseconds 25
+            Start-Sleep -Milliseconds 50
         }
     }
 }
@@ -966,10 +973,21 @@ function Wait-FileReady([string]$path, [int]$timeoutMs = 3000) {
 function Read-AllBytes([string]$path, [int]$timeoutMs = 20000) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     while ($true) {
-        try { return [IO.File]::ReadAllBytes($path) }
-        catch {
+        $fs = $null; $ms = $null
+        try {
+            # ReadWrite sharing lets us read while an antivirus/emulator handle is still open;
+            # the real wait for transfer completion happens in Wait-FileReady.
+            $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            $ms = New-Object IO.MemoryStream
+            $buf = New-Object byte[] 65536
+            while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) { $ms.Write($buf, 0, $n) }
+            return ,($ms.ToArray())
+        } catch {
             if ((Get-Date) -gt $deadline) { throw }
             Start-Sleep -Milliseconds 40
+        } finally {
+            if ($ms) { try { $ms.Dispose() } catch { } }
+            if ($fs) { try { $fs.Close(); $fs.Dispose() } catch { } }
         }
     }
 }
@@ -1045,7 +1063,8 @@ function Transfer-Get([string]$spec, [string]$localFile) {
             throw $msg
         }
     }
-    # the emulator may still be flushing; do not hand a half-written or locked file to the caller
+    # the emulator may still be flushing; wait for the transfer to unlock and the file to close
+    Wait-TransferUnlock
     if (-not (Wait-FileReady $localFile)) {
         throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
     }
@@ -1074,6 +1093,7 @@ function Transfer-Put([string]$spec, [string]$localFile) {
             throw $msg
         }
     }
+    Wait-TransferUnlock
     # the emulator may still be flushing; do not hand a half-written or locked file to the caller
     if (-not (Wait-FileReady $localFile)) {
         throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
