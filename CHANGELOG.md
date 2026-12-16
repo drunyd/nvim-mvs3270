@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.18.0
+
+- **VSAM backups.** KSDS, ESDS and RRDS clusters are backed up as real VSAM clusters:
+  `IDCAMS DEFINE CLUSTER (NAME(new) MODEL(old) VOLUMES(vol))` then `REPRO`. Verified afterwards by
+  comparing the `LISTCAT` attributes and `REC-TOTAL` with the source. AIX clusters, PATHs and
+  DATA/INDEX components are recognised (`LISTCAT … NAME`) and skipped with a reason; LDS is not
+  supported.
+- **Restore**: `mvs restore <ds> [--from <backup>] [--name <target>] [--replace] [--dry-run]` and
+  `:MvsRestore`, plus **`R`** on a line in the `:MvsBackup` history view. VSAM: `DELETE … CLUSTER`
+  (only with `--replace`), `DEFINE MODEL(backup)`, `REPRO`; PO/PS: the same copy steps as a
+  backup. The backup is never deleted; the result is verified like a backup.
+- Classification is one probe, `LISTCAT ENTRIES(x) NAME`, which sees VSAM and non-VSAM alike
+  (LISTDS prints `**` for a cluster, so it could not tell VSAM from absent).
+- The backup panel's `r` shows the kind (`KSDS`, `ESDS`, `RRDS`, `PO`, `PS`) and finds targets
+  that `LISTC LEVEL(<user>)` does not list (a VSAM cluster in another HLQ or the master catalog).
+- TK5 notes: `DEFINE … MODEL` works; `DATA(...)`/`INDEX(...)` sub-entries are rejected by 3.8j
+  IDCAMS (`IDC3211I`), so component names are left to AMS; the source's volume is used for
+  `VOLUMES(...)`; the TSO user catalog only has a VSAM volume record for TSO001, so a cluster
+  under a non-aliased HLQ (the master catalog) is the way to test on TK5.
+- Tests: VSAM sections in `test/backup.sh` and `test/backup-ps.ps1`.
+
+## 0.17.6
+
+- **PowerShell attach mode reaches TSO READY like bash** (`PF(3)` out of a menu, then Clear+Enter
+  for a `***` welcome screen) and says *"attached session is not at TSO READY …"*; before, it
+  sent `PF(3)` twice, which on TK5's exit panel logged the borrowed session off, and one attempt
+  hung for 332 s.
+- **No 5-minute hangs**: `Transfer(...)` keeps 300 s, `Wait(...)` 45 s, everything else fails
+  after 15 s.
+- **No spurious `#logon` / `#logoff`** in attach mode.
+- **`Connect-ExistingSession`** waits 8 s (bash parity); an answered port with a blank screen is
+  attachable; only a dead port says "cannot talk to the emulator's script port".
+- **Bash**: `mode = attach` without `attach_port` says "attach mode needs a port"; 8 s attach
+  wait; blank screen accepted.
+- **`Transfer-Put`**: a local file held open by another process is a note, not "transfer failed".
+- **`test/attach.sh`** works again (TN1270 port from `MVS_PORT`, session prepared through the
+  CLI's own logon).
+
+## 0.17.5
+
+- **A fresh project (config, nothing mirrored) no longer produces errors.** PowerShell could not
+  bind an unset flag to a `[bool]` parameter (`Cannot convert value "" to type System.Boolean`):
+  the stage/backup flags now start as real booleans.
+- **An absent manifest is an empty mirror**: `status`, `stage` and `backup --plan` create an
+  empty `.mvs-mirror.json` instead of failing with "no manifest … run export first".
+- The PowerShell CLI now loads `lib/mvs3270-backup.ps1` (the `backup` command was missing there),
+  and the plan section of the manifest is read before the file section (both start with `{"id"`).
+- An empty `backup_suffix` falls back to `D%y%m%d`.
+
+## 0.17.4
+
+- **`:MvsStage` (and `:MvsBackup`) failed in a project with no `.mvs3270`**: both panels are local
+  but went through the "ensure a password" wrapper, so they asked for a password and, on an empty
+  answer, died with "no password supplied". Only the steps that really talk to the host ask now.
+- Same treatment for `mvs status` (local unless `--remote`). New test `test/empty_project.lua`.
+
+## 0.17.3
+
+- **Security: `mvs forget` could delete files outside the mirror** (found in review). The argument
+  was uppercased and used as a path without validation, so `mvs forget ../VICTIM` deleted a file
+  one level above the mirror, and on Windows `[IO.Path]::Combine` let a rooted id delete anything.
+  The id must now match the dataset/`DS/MEMBER` rule and the directory must resolve inside the
+  mirror (also catches a symlinked directory pointing out).
+
+## 0.17.2
+
+- **`a` lists backup-looking names instead of hiding them.** A dataset whose last qualifier looks
+  like a suffix (`D261208`) is added un-picked, with the reason, so an old backup can still be
+  snapshotted on purpose.
+
 ## 0.17.1
 
 - **A row added by mask and left un-picked is not remembered.** `r` (and `<CR>`) save only the

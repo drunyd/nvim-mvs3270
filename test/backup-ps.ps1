@@ -28,12 +28,58 @@ $script:DsAttrs = @{
     'HERC01.LOADLIB.D260101' = 'FB 80 3120 PO'
 }
 $script:DsMembers = @{ 'HERC01.LOADLIB' = @('MODA','MODB') }
+$script:Vsam = @{
+    'HERC01.VS.KSDS' = @{ Type = 'KSDS'; Keylen = 8; Avgl = 80; Maxl = 80; Rec = 5; Vol = 'TSO001' }
+    'HERC01.VS.ESDS' = @{ Type = 'ESDS'; Keylen = 0; Avgl = 80; Maxl = 80; Rec = 12; Vol = 'TSO001' }
+    'HERC01.VS.AIX'  = @{ Type = 'AIX' }
+}
 $script:Uploaded = ''
 $script:Created = @{}
 
 function Require-Password { }
 function Start-Logon { }
+function Vs_LISTING([string]$name) {
+    $v = $script:Vsam[$name]
+    if (-not $v) { return '' }
+    if ($v.Type -eq 'AIX') { return (" AIX ----------- {0}`n      ASSOCIATIONS" -f $name) }
+    $lines = @(
+        (" CLUSTER ------- {0}" -f $name),
+        '      ASSOCIATIONS',
+        ("        DATA-----VSAMDSET.DATA.{0}" -f $name)
+    )
+    if ($v.Type -eq 'KSDS') { $lines += ("        INDEX----VSAMDSET.INDEX.{0}" -f $name) }
+    $lines += ("    DATA ------- VSAMDSET.DATA.{0}" -f $name)
+    $lines += '      ATTRIBUTES'
+    $lines += ("        KEYLEN----------------{0}     AVGLRECL--------------{1}     BUFSPACE------5120" -f $v.Keylen, $v.Avgl)
+    $lines += ("        RKP--------------------0     MAXLRECL--------------{0}     EXCPEXIT------(NULL)" -f $v.Maxl)
+    switch ($v.Type) {
+        'KSDS' { $lines += '        SHROPTNS(1,3)   RECOVERY     SUBALLOC         NOERASE     INDEXED' }
+        'ESDS' { $lines += '        SHROPTNS(1,3)   RECOVERY     SUBALLOC         NOERASE     NONINDEXED' }
+        'RRDS' { $lines += '        SHROPTNS(1,3)   RECOVERY     SUBALLOC         NOERASE     NUMBERED' }
+    }
+    $lines += '      STATISTICS'
+    $lines += ("        REC-TOTAL--------------{0}     SPLITS-CI--------------0     EXCPS---------7" -f $v.Rec)
+    $lines += '      VOLUME'
+    $lines += ("        VOLSER------------{0}     PHYREC-SIZE---------4096" -f $v.Vol)
+    return ($lines -join "`n")
+}
+
 function Invoke-TsoCommand([string]$cmd) {
+    if ($cmd -match "^LISTCAT ENTRIES\('(.+)'\) NAME$") {
+        $name = $Matches[1]
+        if ($script:Vsam.ContainsKey($name)) {
+            $t = $script:Vsam[$name].Type
+            if ($t -eq 'AIX') { return (" AIX ----------- {0}`n      IN-CAT --- SYS1.UCAT" -f $name) }
+            return (" CLUSTER ------- {0}`n      IN-CAT --- SYS1.UCAT" -f $name)
+        }
+        if ($script:DsAttrs.ContainsKey($name) -or $script:Created.ContainsKey($name)) {
+            return (" NONVSAM ------- {0}`n      IN-CAT --- SYS1.UCAT" -f $name)
+        }
+        return (" ENTRY {0} NOT FOUND+`n ** {0} NOT LISTED" -f $name)
+    }
+    if ($cmd -match "^LISTCAT ENTRIES\('(.+)'\) ALL$") {
+        return (Vs_LISTING $Matches[1])
+    }
     if ($cmd -match "^LISTDS '(.+)' MEMBERS$") {
         $ds = $Matches[1]
         $m = $script:DsMembers[$ds]
@@ -58,6 +104,16 @@ function Invoke-TsoCommand([string]$cmd) {
         foreach ($line in ($script:Uploaded -split "`n")) {
             if ($line -match 'DSN=([^,]+),DISP=\(NEW') { $script:CreatedTarget = $Matches[1] }
             if ($line -match 'DCB=([^,]+),') { $script:Created[$script:CreatedTarget] = $Matches[1] }
+        }
+        # VSAM: "DEFINE CLUSTER (NAME(x)" ... "MODEL(y)" defines x with y's attributes
+        $defName = ''; $defModel = ''
+        foreach ($line in ($script:Uploaded -split "`n")) {
+            if ($line -match 'DEFINE CLUSTER \(NAME\(([^)]+)\)') { $defName = $Matches[1] }
+            elseif ($line -match 'MODEL\(([^)]+)\)') { $defModel = $Matches[1] }
+            if ($line -match '^/\*' -and $defName -and $defModel) {
+                $script:Vsam[$defName] = $script:Vsam[$defModel].Clone()
+                $defName = ''; $defModel = ''
+            }
         }
         return ' IKJ56250I JOB HERC01A(JOB00042) SUBMITTED'
     }
@@ -134,6 +190,53 @@ Check 'and older ones too' (($list -join "`n") -match 'HERC01.LOADLIB.D261201')
 Check 'it ignores names that are not backups' (-not (($list -join "`n") -match 'SAVE.MODA'))
 
 Pop-Location
+Write-Output '== VSAM clusters'
+$script:Json = $false
+Push-Location $proj
+$out = (Invoke-Backup @('HERC01.VS.KSDS') 'D%y%m%d' '' $true '') -join "`n"
+Pop-Location
+Check 'a KSDS is planned through IDCAMS' ($out -match 'EXEC PGM=IDCAMS')
+Check 'the copy uses MODEL(src)' ($out -match 'MODEL\(HERC01\.VS\.KSDS\)')
+Check 'and the source volume' ($out -match 'VOLUMES\(TSO001\)')
+Check 'then REPRO' ($out -match 'REPRO INFILE\(IN\) OUTFILE\(OUT\)')
+Check 'no IEBCOPY for VSAM' (-not ($out -match 'IEBCOPY'))
+
+$script:Json = $true
+Push-Location $proj
+$skipAix = (Invoke-Backup @('HERC01.VS.AIX') 'D%y%m%d' '' $true '') -join "`n"
+Pop-Location
+Check 'an AIX cluster is skipped with a reason' ($skipAix -match 'alternate index')
+$script:Json = $false
+
+$script:Json = $false
+Push-Location $proj
+$script:Uploaded = ''
+$null = Invoke-Backup @('HERC01.VS.KSDS@HERC01.VS.KSDS.B1') 'D%y%m%d' '' $false ''
+Pop-Location
+Check 'the VSAM backup job contains DEFINE' ($script:Uploaded -match 'DEFINE CLUSTER \(NAME\(HERC01\.VS\.KSDS\.B1\)')
+Check 'and REPRO' ($script:Uploaded -match 'REPRO INFILE\(IN\) OUTFILE\(OUT\)')
+Check 'the copy exists in the catalog afterwards' ($script:Vsam.ContainsKey('HERC01.VS.KSDS.B1'))
+
+Push-Location $proj
+$dry = (Invoke-Restore 'HERC01.VS.KSDS' 'HERC01.VS.KSDS.B1' 'HERC01.VS.REST' $false $true '') -join "`n"
+Pop-Location
+Check 'restore defines the restored cluster' ($dry -match 'NAME\(HERC01\.VS\.REST\)')
+Check 'from the backup' ($dry -match 'MODEL\(HERC01\.VS\.KSDS\.B1\)')
+Check 'and does not delete anything' (-not ($dry -match 'DELETE'))
+
+Push-Location $proj
+$script:Json = $false
+$rdry = (Invoke-Restore 'HERC01.VS.KSDS' 'HERC01.VS.KSDS.B1' 'HERC01.VS.KSDS' $true $true '') -join "`n"
+Pop-Location
+Check 'restore --replace deletes the cluster first' ($rdry -match 'DELETE HERC01\.VS\.KSDS CLUSTER')
+Check 'then redefines it from the backup' ($rdry -match 'MODEL\(HERC01\.VS\.KSDS\.B1\)')
+
+Push-Location $proj
+$script:Json = $false
+$res = (Invoke-Restore 'HERC01.VS.KSDS' 'HERC01.VS.KSDS.B1' 'HERC01.VS.REST' $false $false '') -join "`n"
+Pop-Location
+Check 'a real restore reports ok' ($res -match 'ok')
+
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 Write-Output ''
 Write-Output ("{0} passed, {1} failed" -f $script:count, $script:failed)

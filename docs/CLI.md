@@ -167,6 +167,16 @@ copy exists, it is copied to the local cache first:
 ~/.cache/mvs3270/backups/<host>/<user>/<DS>_<MEMBER>_.<UTC-ts>.<sha12>
 ```
 
+### `backup` / `restore`
+
+`backup DS[@TARGET]… [--suffix S] [--list DS] [--plan] [--dry-run]` copies whole datasets on the
+host: PO via `IEBCOPY`, PS via `IEBGENER`, VSAM clusters (KSDS/ESDS/RRDS) via IDCAMS
+`DEFINE CLUSTER(NAME(t) MODEL(s) VOLUMES(v))` + `REPRO`. The kind comes from `LISTCAT ENTRIES(x)
+NAME` (`CLUSTER`/`NONVSAM`/`AIX`/`PATH`/`DATA`/`INDEX`); attributes for verification from
+`LISTCAT ENTRIES(x) ALL` (KEYLEN, AVGLRECL, MAXLRECL, REC-TOTAL). `restore DS [--from B] [--name
+T] [--replace] [--dry-run]` puts one back (VSAM: optional `DELETE … CLUSTER`, `DEFINE MODEL`,
+`REPRO`), verifying the result the same way.
+
 ### `stage [--check | --go] [--select A,B/C] [--exclude A,B/C] [--to DIR] [--force] [--dry-run]`
 
 The plan for the project folder (see `docs/IMPORT.md`): which local files would be written, to

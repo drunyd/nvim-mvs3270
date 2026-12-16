@@ -74,6 +74,9 @@ $script:StageCheck = $false
 $script:StageGo = $false
 $script:BackupPlan = $false
 $script:BackupSave = $false
+$script:BackupFrom = ''
+$script:RestoreName = ''
+$script:Replace = $false
 $script:BackupList = ''
 $script:BackupSuffix = ''
 $script:KeepLocal = $false
@@ -461,6 +464,11 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--check') { $script:StageCheck = $true }
     elseif ($a -eq '--go') { $script:StageGo = $true }
     elseif ($a -eq '--plan') { $script:BackupPlan = $true }
+    elseif ($a -eq '--from') { $i++; $script:BackupFrom = [string]$argv[$i] }
+    elseif ($a -like '--from=*') { $script:BackupFrom = $a.Substring(7) }
+    elseif ($a -eq '--name') { $i++; $script:RestoreName = [string]$argv[$i] }
+    elseif ($a -like '--name=*') { $script:RestoreName = $a.Substring(7) }
+    elseif ($a -eq '--replace') { $script:Replace = $true }
     elseif ($a -eq '--save') { $script:BackupSave = $true }
     elseif ($a -eq '--include') { $i++; $env:MVS_BACKUP_INCLUDE = [string]$argv[$i] }
     elseif ($a -like '--include=*') { $env:MVS_BACKUP_INCLUDE = $a.Substring(10) }
@@ -521,6 +529,10 @@ try {
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
                     Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
         'recover' { Require-Password; Invoke-Recover }
+        'restore' {
+            Invoke-Restore ([string]$script:CmdArgs[0]) $script:BackupFrom $script:RestoreName `
+                ([bool]$script:Replace) ([bool]$script:DryRun) $script:MirrorTo
+        }
         'backup'  {
             Invoke-Backup ([string[]]$script:CmdArgs) $script:BackupSuffix $script:MirrorTo $script:DryRun $script:BackupList $script:BackupPlan $script:StageCheck $script:BackupSave
         }

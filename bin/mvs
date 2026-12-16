@@ -36,7 +36,11 @@ commands:
                           out of future exports. Nothing is deleted on the host.
   which <path>            which MVS name does this mirror file belong to?
   put <path> [--force]    upload one mirror file back (module of "save = push")
-  backup <ds>[@target]... host-side copy of whole datasets (IEBCOPY/IEBGENER):
+  restore <ds> [--from <backup>] [--name <target>] [--replace]
+                          put a backup back (VSAM: DELETE + DEFINE MODEL + REPRO; PO/PS:
+                          IEBCOPY/IEBGENER). --from defaults to the newest recorded backup,
+                          --replace is needed when the target exists, --dry-run prints the JCL
+  backup <ds>[@target]... host-side copy of whole datasets (PO/PS/VSAM clusters):
                           the data never leaves MVS. options:
                             --suffix PATTERN   default D%y%m%d (strftime), <=8 chars
                             --list <ds>        show the backups found on the host
@@ -465,6 +469,7 @@ case "$CMD" in
   forget)   [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_forget "${ARGS[@]}" ;;
   stage)    cmd_stage "${ARGS[@]}" ;;
   backup)   cmd_backup "${ARGS[@]}" ;;
+  restore)  cmd_restore "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[@]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;

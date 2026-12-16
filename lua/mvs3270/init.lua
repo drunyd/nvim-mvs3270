@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.17.6"
+M.version = "0.18.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -931,6 +931,20 @@ M.backup_list = with_pass(function(ds, cb)
       if not res then return cb(nil, err, code) end
       cb({ names = res.host or {} }, nil, 0)
     end)
+end)
+
+--- Put a backup back. opts: { from = <backup>, name = <target>, replace = bool }
+M.restore = with_pass(function(ds, opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "restore", ds, "--to", M.mirror_dir() }
+  if opts.from and opts.from ~= "" then vim.list_extend(args, { "--from", opts.from }) end
+  if opts.name and opts.name ~= "" then vim.list_extend(args, { "--name", opts.name }) end
+  if opts.replace then table.insert(args, "--replace") end
+  cli.run(args, { json = true }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, 0)
+  end)
 end)
 
 --- Back up whole datasets on the host: ids are "DS" or "DS@TARGET".

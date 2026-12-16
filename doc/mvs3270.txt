@@ -61,11 +61,15 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsPut [file]         push one mirrored file (:MvsPut! ignores a conflict)
 :MvsForget [file|id]   drop it from the mirror (local only; MVS is not touched)
 :MvsBackup [ds...]     backup panel: host-side copies of whole datasets (IEBCOPY for
-                       PO, IEBGENER for PS). Starts from local data only - the datasets
+                       PO, IEBGENER for PS, IDCAMS DEFINE MODEL + REPRO for VSAM KSDS/
+                       ESDS/RRDS; AIX/PATH/VSAM components are skipped with a reason). Starts from local data only - the datasets
                        with a recorded backup plus the list saved by 'r' - and is empty
                        otherwise. a add by mask (dataset level), space pick, n name,
                        s suffix, l history, r check + save, <CR> back up. Nothing is
                        downloaded or overwritten.
+:MvsRestore <ds> [--from B] [--name T] [--replace]   (CLI: mvs restore)
+                       put a backup back. VSAM: DELETE + DEFINE MODEL + REPRO; PO/PS: copy.
+                       --replace is needed when the target exists; the backup is kept.
 :MvsTasks              task log: the running command and its stage; x cancels safely.
                        It opens by itself for every command (without taking the cursor),
                        keeps the history, and can be turned off with tasks_open = false

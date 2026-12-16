@@ -130,6 +130,31 @@ vim.api.nvim_create_user_command("MvsBackup", function(opts)
   require("mvs3270.backup").open(#pre > 0 and pre or nil)
 end, { nargs = "*", desc = "Backup panel: host-side copies of whole datasets (IEBCOPY/IEBGENER), 'l' for the history" })
 
+vim.api.nvim_create_user_command("MvsRestore", function(opts)
+  local args = vim.split(vim.trim(opts.args or ""), "%s+")
+  local ds, from = (args[1] or ""):upper(), (args[2] or ""):upper()
+  if ds == "" then
+    return require("mvs3270").notify("usage: :MvsRestore <ds> [<backup>]", vim.log.levels.ERROR)
+  end
+  ensure_setup()
+  local m = require("mvs3270")
+  local what = from ~= "" and from or ("the newest backup of " .. ds)
+  if vim.fn.confirm(("Restore %s over %s?\nThe current contents of %s are replaced."):format(what, ds, ds),
+      "&Yes\n&No", 2) ~= 1 then return end
+  m.with_task(("restore %s"):format(ds), function(done)
+    m.restore(ds, { from = from ~= "" and from or nil, replace = true }, function(res, err, code)
+      if not res then
+        done(("restore failed: %s"):format(err or code), false)
+        return m.notify(("restore failed: %s"):format(err or code), vim.log.levels.ERROR)
+      end
+      local ok = res.ok ~= false
+      done(("restored %s from %s"):format(res.name or ds, res.from or what), ok)
+      m.notify(("restored %s from %s%s"):format(res.name or ds, res.from or what,
+        res.job and (" (job " .. res.job .. ")") or ""), ok and vim.log.levels.INFO or vim.log.levels.ERROR)
+    end)
+  end)
+end, { nargs = "+", desc = "Restore a backup over a dataset (:MvsRestore <ds> [<backup>])" })
+
 vim.api.nvim_create_user_command("MvsTasks", function()
   ensure_setup()
   require("mvs3270.tasks").open()

@@ -216,7 +216,7 @@ function M.absorb(st, res)
   st.done = {}
   for _, r in ipairs(res.rows or {}) do
     table.insert(st.rows, {
-      id = r.id, kind = old[r.id] and old[r.id].kind or "PO",
+      id = r.id, kind = (r.kind and r.kind ~= "" and r.kind) or (old[r.id] and old[r.id].kind) or "PO",
       target = r.target, want = r.want ~= false and r.want ~= "false",
       exists = r.exists == true or r.exists == "true",
       edited = old[r.id] and old[r.id].edited,
@@ -260,6 +260,39 @@ local function submit(st)
       end
       -- refresh what we know, and keep the list
       recheck(st)
+    end)
+  end)
+end
+
+--- The backup line under the cursor in the history view.
+local function current_history(st)
+  if not (st.win and vim.api.nvim_win_is_valid(st.win)) then return nil end
+  if not st.history_for then return nil end
+  local line = vim.api.nvim_win_get_cursor(st.win)[1]
+  local idx = line - 3                      -- header, hint, blank
+  if idx < 1 then return nil end
+  return (st.history or {})[idx]
+end
+
+--- R: put that backup back over the dataset it belongs to (after a confirmation - the current
+--- contents of the dataset are replaced).
+local function restore_history(st)
+  local h = current_history(st)
+  if not h then return end
+  local ds = st.history_for
+  local msg = ("Restore %s over %s?\nThe current contents of %s are replaced."):format(h.to, ds, ds)
+  if vim.fn.confirm(msg, "&Yes\n&No", 2) ~= 1 then return end
+  mvs.with_task(("restore %s"):format(ds), function(done)
+    mvs.restore(ds, { from = h.to, replace = true }, function(res, err, code)
+      if not res then
+        done(("restore failed: %s"):format(err or code), false)
+        return mvs.notify(("restore failed: %s"):format(err or code), vim.log.levels.ERROR)
+      end
+      done(("restored %s from %s"):format(res.name or ds, res.from or h.to), res.ok ~= false)
+      mvs.notify(("restored %s from %s%s"):format(res.name or ds, res.from or h.to,
+        res.job and (" (job " .. res.job .. ")") or ""),
+        res.ok == false and vim.log.levels.ERROR or vim.log.levels.INFO)
+      M.refresh(st)
     end)
   end)
 end
@@ -327,6 +360,7 @@ function M.open()
   key("h", function()
     if st.history_for then st.history_for, st.history = nil, nil; render(st) end
   end)
+  key("R", function() restore_history(st) end)
   key("r", function() recheck(st) end)
   key("<CR>", function() submit(st) end)
   key("q", function() pcall(vim.api.nvim_win_close, st.win, true) end)
