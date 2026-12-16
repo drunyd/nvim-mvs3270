@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.3
+
+- LRECL validation on upload is now lazy per file but cached per dataset for the run, and
+  uses the manifest DCB when it already knows the dataset (falling back to one LISTDS).
+  An over-long member is skipped with a clear message while the other valid files in the
+  same upload still proceed; the command exits non-zero with the partial summary.
+
 ## 0.19.2
 
 - fix: uploading a member whose lines have trailing spaces failed two-phase verify

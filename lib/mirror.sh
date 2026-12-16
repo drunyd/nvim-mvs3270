@@ -464,11 +464,28 @@ _mirror_remote_exists() { # <spec>; 0 exists, 1 absent, 2 unknown
   return 0
 }
 
-_mirror_lrecl() { # <ds> -> LRECL, or 0 when it cannot be read
-  local ds="$1"
-  mvs_tso "LISTDS '$ds'" >/dev/null 2>&1 || { echo 0; return 0; }
-  grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" && { echo 0; return 0; }
-  awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print; exit}' "$MVS_OUT" | awk '{ print $2 + 0 }'
+# LRECL per dataset for this run: the manifest DCB when it knows the dataset, else one
+# LISTDS. Result in MIRROR_LRECL (not a subshell call: the cache has to survive).
+_MIRROR_LRECL_CACHE=""
+MIRROR_LRECL=0
+_mirror_lrecl() { # <ds> -> sets MIRROR_LRECL, 0 when it cannot be read
+  local ds="$1" lrecl="" hit
+  hit=$(printf '%s\n' "$_MIRROR_LRECL_CACHE" | awk -v d="$ds" '$1 == d { print $2; exit }')
+  if [ -n "$hit" ]; then MIRROR_LRECL="$hit"; return 0; fi
+  if [ -n "${MVS_MANIFEST:-}" ] && [ -f "$MVS_MANIFEST" ] && command -v mirror_datasets >/dev/null 2>&1; then
+    lrecl=$(mirror_datasets | awk -F'\t' -v d="$ds" '$1 == d && $4 ~ /^[0-9]+$/ { print $4; exit }')
+  fi
+  if [ -z "$lrecl" ]; then
+    lrecl=0
+    if mvs_tso "LISTDS '$ds'" >/dev/null 2>&1; then
+      if ! grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" 2>/dev/null; then
+        lrecl=$(awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print; exit}' "$MVS_OUT" | awk '{ print $2 + 0 }')
+      fi
+    fi
+  fi
+  lrecl=${lrecl:-0}
+  _MIRROR_LRECL_CACHE="${_MIRROR_LRECL_CACHE}${ds} ${lrecl}"$'\n'
+  MIRROR_LRECL="$lrecl"
 }
 
 # ------------------------------------------------------------------ upload one file
@@ -537,14 +554,15 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
   # is first rotated to a backup member, then the verified upload is renamed in.
   local ds="${spec%%(*}"
   if [ "$two_phase" = 1 ] && [ "$ds" != "$spec" ]; then
-    local lrecl; lrecl=$(_mirror_lrecl "$ds")
-    if [ "${lrecl:-0}" -gt 0 ] 2>/dev/null; then
+    _mirror_lrecl "$ds"
+    local lrecl="${MIRROR_LRECL:-0}"
+    if [ "$lrecl" -gt 0 ] 2>/dev/null; then
       local badline
       badline=$(awk -v n="$lrecl" '{ sub(/\r$/, ""); if (length($0) > n) { print NR ":" length($0); exit } }' "$file")
       if [ -n "$badline" ]; then
         local bl="${badline%%:*}" ll="${badline##*:}"
-        mvs_diag "upload refused for $spec: line $bl is $ll characters, dataset LRECL is $lrecl"
-        echo "$spec: line $bl is $ll characters - dataset LRECL is $lrecl; MVS would truncate it" >&2
+        mvs_diag "upload skipped for $spec: line $bl is $ll characters, dataset LRECL is $lrecl"
+        echo "$spec: skipped - line $bl is $ll characters, dataset LRECL is $lrecl; MVS would truncate it" >&2
         return 5
       fi
     fi

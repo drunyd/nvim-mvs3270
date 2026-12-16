@@ -699,19 +699,41 @@ function Get-CanonicalText([string]$text) {
 
 # The LRECL of the target dataset, or 0 when it could not be read (for example a dataset
 # that does not exist yet). MVS truncates records longer than LRECL on IND$FILE upload.
+# Cached per dataset for the whole run, and the manifest's DCB is used when it knows it,
+# so uploading many members of one PDS costs one LISTDS at most (often none).
 function Get-HostDatasetLrecl([string]$spec) {
+    if (-not $script:HostLreclCache) { $script:HostLreclCache = @{} }
     $ds = $spec
     if ($spec -match '^(.+)\((.+)\)$') { $ds = $Matches[1] }
-    $out = ''
-    try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) } catch { return 0 }
-    if (-not $out -or $out -match 'NOT FOUND|NOT CATALOGED|IKJ56') { return 0 }
-    $lines = $out -split "`n"
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '--RECFM-LRECL-BLKSIZE-DSORG' -and $i + 1 -lt $lines.Count) {
-            if ($lines[$i + 1] -match '^\s*[A-Z0-9]+\s+([0-9]+)') { return [int]$Matches[1] }
+    if ($script:HostLreclCache.ContainsKey($ds)) { return $script:HostLreclCache[$ds] }
+    $lrecl = 0
+    if ($script:M -and $script:M.Manifest -and (Test-Path $script:M.Manifest) -and
+        (Get-Command Read-MirrorManifest -ErrorAction SilentlyContinue)) {
+        try {
+            $state = Read-MirrorManifest
+            foreach ($d in $state.Datasets) {
+                if ($d.Name -eq $ds) {
+                    if ([string]$d.Lrecl -match '^[0-9]+$') { $lrecl = [int]$d.Lrecl }
+                    break
+                }
+            }
+        } catch { }
+    }
+    if ($lrecl -le 0) {
+        $out = ''
+        try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) } catch { $out = '' }
+        if ($out -and $out -notmatch 'NOT FOUND|NOT CATALOGED|IKJ56') {
+            $lines = $out -split "`n"
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '--RECFM-LRECL-BLKSIZE-DSORG' -and $i + 1 -lt $lines.Count) {
+                    if ($lines[$i + 1] -match '^\s*[A-Z0-9]+\s+([0-9]+)') { $lrecl = [int]$Matches[1] }
+                    break
+                }
+            }
         }
     }
-    return 0
+    $script:HostLreclCache[$ds] = $lrecl
+    return $lrecl
 }
 
 function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bool]$force, [bool]$twoPhase) {
@@ -735,7 +757,7 @@ function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bo
                 $lines = [Text.Encoding]::GetEncoding(28591).GetString((Read-AllBytes $normalized)) -split "`n"
                 for ($i = 0; $i -lt $lines.Count; $i++) {
                     if ($lines[$i].Length -gt $lrecl) {
-                        throw (New-MvsError ("{0}: line {1} is {2} characters - dataset LRECL is {3}; MVS would truncate it" -f `
+                        throw (New-MvsError ("{0}: skipped - line {1} is {2} characters, dataset LRECL is {3}; MVS would truncate it" -f `
                             $spec, ($i + 1), $lines[$i].Length, $lrecl) 5)
                     }
                 }
