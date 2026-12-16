@@ -404,7 +404,7 @@ function Read-ConfigFile([string]$path) {
             'pass_cmd'    { $script:S.Pass = (& ([ScriptBlock]::Create($val)) 2>$null | Select-Object -First 1) }
             'model'       { $script:S.Model = [int]$val }
             'emulator'    { $script:S.Emulator = $val }
-            'mode'        { if ($val -eq 'attach') { $script:S.Attach = [int]$script:S.Attach } }
+            'mode'        { if ($val -eq 'attach' -and $script:S.Attach -eq 0) { $script:S.Attach = -1 } }
             '__after'     { }
             'attach_port' { $script:S.Attach = [int]$val }
             'mask'        { $script:ConfigMask = $val }

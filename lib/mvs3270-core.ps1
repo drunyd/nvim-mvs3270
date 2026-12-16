@@ -304,9 +304,32 @@ function Start-EmulatorProcess {
         $port, $hostArg, $script:S.Port, $script:S.Model, $detail, $errLog)
 }
 
+function Connect-ExistingSession {
+    if ($script:S.Attach -le 0) {
+        throw (New-MvsError 'attach mode needs a port: set attach_port in .mvs3270 or pass --attach PORT' 2)
+    }
+    Write-Progress2 'session' ('attach to script port {0}' -f $script:S.Attach)
+    $script:S.ScriptPort = $script:S.Attach
+    # Wait briefly for the script port to answer and return a screen (same as the bash
+    # session_start attach branch). Never start, log on to, log off, or quit this emulator.
+    $deadline = (Get-Date).AddSeconds(2)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $screen = Get-Screen
+            if (($screen -replace '[\s]', '').Length -gt 0) {
+                $script:S.Attached = $true
+                return
+            }
+        } catch { }
+        Start-Sleep -Milliseconds 50
+    }
+    $script:S.ScriptPort = 0
+    throw (New-MvsError ("cannot talk to the emulator's script port {0} (is it running with -scriptport?)" -f $script:S.Attach) 4)
+}
+
 function Start-Session {
     if ($script:S.Started) { return }
-    if ($script:S.Attach -gt 0) { Connect-ExistingSession } else { Start-EmulatorProcess }
+    if ($script:S.Attach -ne 0) { Connect-ExistingSession } else { Start-EmulatorProcess }
     $script:S.Started = $true
 }
 
@@ -710,7 +733,7 @@ function Emit-Error([string]$message, [int]$code) {
 }
 
 function Require-Password {
-    if ($script:S.Attach -gt 0) { return }
+    if ($script:S.Attach -ne 0) { return }
     if ($script:S.Pass -and $script:S.Pass -ne '') { return }
     if ([Console]::IsInputRedirected) {
         Emit-Error 'no password: set MVS_PASS or pass --pass' 3
