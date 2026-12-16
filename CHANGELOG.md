@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.1
+
+- fix: `mvs.ps1 --json healthcheck --full` emitted check lines / a plain-text report instead
+  of JSON when the VSAM probe was skipped. Check output and the final report now follow the
+  JSON mode the command was started in, independent of the temporary `$script:Json` switches
+  used around in-process calls.
+- fix: uploading a brand-new local member (exported PDS + new file, `sync` / `stage --go`)
+  tried to receive-transfer the non-existent host member first and waited for the transfer
+  timeout. The upload guard now checks the catalog (`LISTDS ... MEMBERS`) before fetching;
+  same check added to the bash implementation.
+- fix: PowerShell `Transfer-Put` retry deleted the local source file before resending it.
+
 ## 0.19.0
 
 - **`:MvsHealthCheck`** (quick) and **`:MvsHealthCheckVerbose`** (full), CLI `mvs healthcheck

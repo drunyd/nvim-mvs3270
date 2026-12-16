@@ -10,6 +10,7 @@ $script:HcSkip = 0
 $script:HcItems = New-Object System.Collections.ArrayList
 $script:HcFull = $false
 $script:HcKeep = $false
+$script:HcJson = $false
 $script:HcJob = ''
 $script:HcTmp = $null
 
@@ -20,7 +21,10 @@ function Add-Hc([string]$state, [string]$id, [string]$text) {
         'skip' { $script:HcSkip++ }
     }
     [void]$script:HcItems.Add(@{ State = $state; Id = $id; Detail = $text })
-    if (-not $script:Json) {
+    # Use the mode the command was started in, not $script:Json: the full checks switch that
+    # off/on around in-process CLI calls, and a check line printed during that window used to
+    # land on stdout before the JSON report.
+    if (-not $script:HcJson) {
         $label = 'ok'
         if ($state -eq 'fail') { $label = 'FAIL' }
         if ($state -eq 'skip') { $label = 'skip' }
@@ -482,12 +486,18 @@ function Get-HcLogoff {
 }
 
 function Invoke-Healthcheck([bool]$full, [bool]$keep) {
+    # In-process checks below temporarily switch Json off/on to capture their output. Keep
+    # the caller's choice separately, so check lines and the final report follow it and a
+    # branch that left Json false (VSAM skipped on the host, for example) cannot turn the
+    # report into plain text.
+    $entryJson = $script:Json
+    $script:HcJson = $entryJson
     $script:HcFull = $full
     $script:HcKeep = $keep
     $script:HcOk = 0; $script:HcFail = 0; $script:HcSkip = 0
     $script:HcItems = New-Object System.Collections.ArrayList
     $t0 = Get-Date
-    if (-not $script:Json) {
+    if (-not $script:HcJson) {
         $mode = 'quick'; if ($full) { $mode = 'full' }
         Write-Output ("MVS healthcheck ({0}) - scratch prefix {1}.*" -f $mode, (Hc-Prefix))
     }
@@ -510,7 +520,8 @@ function Invoke-Healthcheck([bool]$full, [bool]$keep) {
     $verdict = 'can work'
     if ($script:HcFail -gt 0) { $verdict = ("blocked ({0} check(s) failed)" -f $script:HcFail) }
 
-    if ($script:Json) {
+    $script:Json = $entryJson
+    if ($script:HcJson) {
         $items = @()
         foreach ($c in $script:HcItems) {
             $items += ('{{"state":"{0}","id":"{1}","detail":"{2}"}}' -f $c.State,

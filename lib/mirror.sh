@@ -438,6 +438,22 @@ _listds_members() { # _listds_members <outputfile>
     | grep -E '^ *[A-Z$#@][A-Z0-9$#@]{0,7} *$' | sed -E 's/^ *//;s/ *$//'
 }
 
+_mirror_remote_exists() { # <spec>; 0 exists, 1 absent, 2 unknown
+  local spec="$1" ds="$1" mem=""
+  case "$spec" in *"("*")") ds="${spec%%(*}"; mem="${spec#*(}"; mem="${mem%)}" ;; esac
+  if [ -n "$mem" ]; then
+    mvs_tso "LISTDS '$ds' MEMBERS" >/dev/null 2>&1 || return 2
+    grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" && return 1
+    grep -q -- '--RECFM' "$MVS_OUT" || return 2
+    parse_members < "$MVS_OUT" | grep -qxF -- "$mem" && return 0
+    return 1
+  fi
+  mvs_tso "LISTDS '$ds'" >/dev/null 2>&1 || return 2
+  grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" && return 1
+  grep -q -- '--RECFM' "$MVS_OUT" || return 2
+  return 0
+}
+
 # ------------------------------------------------------------------ upload one file
 # Extracted from `cmd_write` so single-file writes and bulk sync share one code path.
 PUT_MODE=""
@@ -454,7 +470,15 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
   local has_remote=0
 
   # ---- conflict guard: the host copy must still be what we downloaded -----------
-  if xfer_get "$(norm_ds "$spec")" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+  # A brand-new local file has no expected hash. Check the catalog first: a receive-transfer
+  # for a member that does not exist waits for the host until the transfer timeout.
+  local probe_remote=1
+  if [ -z "$expect" ] || [ "$expect" = "-" ]; then
+    _mirror_remote_exists "$spec"
+    local erc=$?
+    [ "$erc" = 1 ] && probe_remote=0
+  fi
+  if [ "$probe_remote" = 1 ] && xfer_get "$(norm_ds "$spec")" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
     if _mirror_looks_binary "$tmp"; then
       rm -f "$tmp"
       mvs_diag "refusing to overwrite $spec: the host copy is not text"

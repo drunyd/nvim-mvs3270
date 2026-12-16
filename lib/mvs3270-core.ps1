@@ -666,6 +666,26 @@ function New-MvsError([string]$message, [int]$code = 1) {
     return $ex
 }
 
+# Does the host object exist? Returns $true/$false, or $null when the probing command did not
+# give a usable answer (callers then keep the old transfer-based path). A receive-transfer for
+# a member that is not there just waits on the host until the transfer timeout, so a brand-new
+# local member must not be probed that way.
+function Test-HostObjectExists([string]$spec) {
+    $ds = $spec
+    $mem = ''
+    if ($spec -match '^(.+)\((.+)\)$') { $ds = $Matches[1]; $mem = $Matches[2] }
+    $out = ''
+    try {
+        if ($mem) { $out = Invoke-TsoCommand ("LISTDS '{0}' MEMBERS" -f $ds) }
+        else { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) }
+    } catch { return $null }
+    if (-not $out) { return $null }
+    if ($out -match 'NOT FOUND|NOT CATALOGED|IKJ56') { return $false }
+    if ($out -notmatch '--RECFM') { return $null }
+    if (-not $mem) { return $true }
+    return (@(Get-MemberNames $out) -contains $mem)
+}
+
 function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bool]$force, [bool]$twoPhase) {
     if (Test-BinaryContent $file) {
         throw (New-MvsError ("refusing to upload {0}: the local file is not text (binary members are not supported)" -f $spec) 5)
@@ -679,9 +699,18 @@ function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bo
     try {
         Start-Logon
 
-        # conflict guard
+        # conflict guard. A brand-new local file has no expected hash: ask the catalog
+        # whether the host object exists before trying to fetch it, so a new member does not
+        # sit in a failed transfer/retry/timeout.
         $remoteHash = $null
-        try { $remoteHash = Get-RemoteHash $spec } catch { $remoteHash = $null }
+        $probeRemote = $true
+        if (-not $expectHash -or $expectHash -eq '-') {
+            $exists = Test-HostObjectExists $spec
+            if ($exists -eq $false) { $probeRemote = $false }
+        }
+        if ($probeRemote) {
+            try { $remoteHash = Get-RemoteHash $spec } catch { $remoteHash = $null }
+        }
         if ($remoteHash) {
             $hasRemote = $true
             $remoteCopy = New-TempPath
@@ -1116,7 +1145,11 @@ function Transfer-Put([string]$spec, [string]$localFile) {
         Add-Log ('transfer of {0} failed ({1}); escaping and retrying' -f $spec, $script:S.LastError)
         $first = $script:S.LastError
         Enter-Ready
-        if (Test-Path $localFile) { Remove-Item -Force $localFile -ErrorAction SilentlyContinue }
+        # only a receive creates/overwrites localFile; deleting it before a send retry threw
+        # away the file we were trying to upload
+        if ($action -match '^Transfer\(Direction=receive' -and (Test-Path $localFile)) {
+            Remove-Item -Force $localFile -ErrorAction SilentlyContinue
+        }
         [void](Invoke-Action $action)
         if ($script:S.LastError) {
             Write-XferDump $action
