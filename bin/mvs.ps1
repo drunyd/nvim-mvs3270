@@ -57,6 +57,15 @@ if (-not (Test-Path -LiteralPath $backupLib)) {
 }
 . $backupLib
 
+# Healthcheck (prove the setup works). Same split as bash: lib/healthcheck.sh.
+$hcLib = Join-Path (Join-Path $root 'lib') 'mvs3270-healthcheck.ps1'
+if (-not (Test-Path -LiteralPath $hcLib)) {
+    [Console]::Error.WriteLine(("mvs.ps1: cannot find the healthcheck library at {0}" -f $hcLib))
+    [Console]::Error.WriteLine("  the checkout looks incomplete - run 'git pull --tags'")
+    exit 2
+}
+. $hcLib
+
 $script:Json = ($env:MVS_JSON -eq '1')
 $script:TwoPhase = $false
 $script:ExpectHash = ''
@@ -77,6 +86,8 @@ $script:BackupSave = $false
 $script:BackupFrom = ''
 $script:RestoreName = ''
 $script:Replace = $false
+$script:HcFullFlag = $false
+$script:HcKeepFlag = $false
 $script:BackupList = ''
 $script:BackupSuffix = ''
 $script:KeepLocal = $false
@@ -91,6 +102,11 @@ usage: mvs.ps1 [options] <command> [args]
 
 commands:
   health                  check host/emulator/logon, print a one-line status
+  healthcheck [--full] [--keep]
+                          prove the setup: config, session, TSO, transfers, mirror, backups
+                          (--full adds VSAM, restore, conflict guard). Creates and deletes
+                          scratch datasets under <USER>.MVSCHK; --keep leaves them. exit 7 on
+                          any failed check
   list [mask]             list datasets matching a mask (HERC01.*.JCL, HERC01.T*)
   members <ds>            list members of a partitioned dataset
   info <ds>               DCB attributes + volume
@@ -469,6 +485,8 @@ while ($i -lt $argv.Count) {
     elseif ($a -eq '--name') { $i++; $script:RestoreName = [string]$argv[$i] }
     elseif ($a -like '--name=*') { $script:RestoreName = $a.Substring(7) }
     elseif ($a -eq '--replace') { $script:Replace = $true }
+    elseif ($a -eq '--full' -or $a -eq '--verbose' -or $a -eq '-v') { $script:HcFullFlag = $true }
+    elseif ($a -eq '--keep') { $script:HcKeepFlag = $true }
     elseif ($a -eq '--save') { $script:BackupSave = $true }
     elseif ($a -eq '--include') { $i++; $env:MVS_BACKUP_INCLUDE = [string]$argv[$i] }
     elseif ($a -like '--include=*') { $env:MVS_BACKUP_INCLUDE = $a.Substring(10) }
@@ -519,7 +537,7 @@ try {
         'export'  { $mask = ''
                     if ($CmdArgs.Count -ge 1) { $mask = $CmdArgs[0] }
                     Invoke-Export $mask $script:SelectList $script:ExcludeList $script:MirrorTo $script:Force $script:ListOnly }
-        'status'  { Invoke-MirrorStatus $script:RemoteCheck }
+        'status'  { Invoke-MirrorStatus $script:RemoteCheck $script:MirrorTo }
         'sync'    { Invoke-MirrorSync $script:SelectList $script:ExcludeList $script:Force $script:DryRun }
         'put'     { if ($CmdArgs.Count -lt 1) { Emit-Error 'put needs a file' 2 }
                     Invoke-MirrorPut $CmdArgs[0] $script:Force $script:DryRun }
@@ -527,11 +545,14 @@ try {
                     Invoke-Which $CmdArgs[0] $script:MirrorTo }
         'forget'  { if ($CmdArgs.Count -lt 1) { Emit-Error 'forget needs an id or a path' 2 }
                     $ignore = $true; if ($script:NoIgnore) { $ignore = $false }
-                    Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun }
+                    Invoke-MirrorForget $CmdArgs.ToArray() $script:KeepLocal $ignore $script:DryRun $script:MirrorTo }
         'recover' { Require-Password; Invoke-Recover }
         'restore' {
             Invoke-Restore ([string]$script:CmdArgs[0]) $script:BackupFrom $script:RestoreName `
                 ([bool]$script:Replace) ([bool]$script:DryRun) $script:MirrorTo
+        }
+        'healthcheck' {
+            Invoke-Healthcheck ([bool]$script:HcFullFlag) ([bool]$script:HcKeepFlag)
         }
         'backup'  {
             Invoke-Backup ([string[]]$script:CmdArgs) $script:BackupSuffix $script:MirrorTo $script:DryRun $script:BackupList $script:BackupPlan $script:StageCheck $script:BackupSave

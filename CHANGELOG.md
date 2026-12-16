@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.19.0
+
+- **`:MvsHealthCheck`** (quick) and **`:MvsHealthCheckVerbose`** (full), CLI `mvs healthcheck
+  [--full] [--keep]`: proves the configured setup layer by layer — config, password source,
+  emulator, mirror, patterns, login script; session (logon timing, or attach when
+  `mode = attach`); TSO (LISTC authorization, LISTDS attributes, the configured mask); carrier
+  PDS; console; PS/PDS creation, put/get round trip, RENAME, two-phase; IEBCOPY/IEBGENER
+  backups; and in `--full` a zero-byte member, a whole mirror round trip (export, status,
+  stage --go, conflict guard exit 6, --force, forget), VSAM DEFINE/backup/restore (a host that
+  refuses VSAM is reported as *skip* with the IDCAMS message) and PO restore. Everything is
+  created under `<USER>.MVSCHK` and removed at the end (`--keep` leaves it); exit 7 on a failed
+  check. `vsam_volume` key / `MVS_VSAM_VOLUME` names the volume for the VSAM probe.
+- PowerShell parity for the above; `--to` is now accepted by `status`/`put`/`forget` there too
+  (it was bash-only), and `Invoke-MirrorPut`/`Invoke-MirrorSync` return their code in-process
+  instead of exiting when `NoExit` is set.
+
 ## 0.18.0
 
 - **VSAM backups.** KSDS, ESDS and RRDS clusters are backed up as real VSAM clusters:

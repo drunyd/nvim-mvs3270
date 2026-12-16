@@ -706,8 +706,8 @@ function Backup-LocalFile([string]$id, [string]$path) {
 }
 
 # ------------------------------------------------------------------ status
-function Invoke-MirrorStatus([bool]$remoteCheck) {
-    Initialize-Mirror ''
+function Invoke-MirrorStatus([bool]$remoteCheck, [string]$to = '') {
+    if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }''
     Assert-Manifest
     Initialize-Selection '' ''
     $state = Read-MirrorManifest
@@ -762,9 +762,9 @@ function Invoke-MirrorStatus([bool]$remoteCheck) {
 }
 
 # ------------------------------------------------------------------ put (single file)
-function Invoke-MirrorPut([string]$path, [bool]$force, [bool]$dryRun) {
+function Invoke-MirrorPut([string]$path, [bool]$force, [bool]$dryRun, [string]$to = '') {
     if (-not (Test-Path $path)) { Emit-Error ("put: no such file {0}" -f $path) 2 }
-    Initialize-Mirror ''
+    if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }''
     Assert-Manifest
     $r = Resolve-MirrorPath $path
     if ($r.Error) { Emit-Error ('put: ' + $r.Error) 3 }
@@ -887,9 +887,13 @@ function Invoke-MirrorSync([string]$include, [string]$exclude, [bool]$force, [bo
     } else {
         Write-Output ('pushed {0}, failed {1}, conflicts {2}' -f $pushed, $failed, $conflicts)
     }
+    # tests (and the healthcheck) embed this in-process; the CLI exits
+    if ($script:S.NoExit) {
+        if ($failed -gt 0) { return 7 }
+        if ($conflicts -gt 0) { return 6 }
+        return 0
+    }
     if ($conflicts -gt 0) { exit 6 }
-    # tests run this in-process; the CLI exits
-    if ($script:S.NoExit) { return $(if ($failed -gt 0) { 7 } else { 0 }) }
     if ($failed -gt 0) { exit 7 }
 }
 
@@ -914,8 +918,8 @@ function Test-InsideMirror([string]$id) {
     return $dir.StartsWith($rootFull + $sep)
 }
 
-function Invoke-MirrorForget([string[]]$items, [bool]$keepLocal, [bool]$ignore, [bool]$dryRun) {
-    Initialize-Mirror ''
+function Invoke-MirrorForget([string[]]$items, [bool]$keepLocal, [bool]$ignore, [bool]$dryRun, [string]$to = '') {
+    if ($to) { Initialize-Mirror $to } else { Initialize-Mirror '' }''
     Assert-Manifest
     if (-not $items -or $items.Count -eq 0) { Emit-Error 'usage: forget <id|path>... [--keep-local] [--no-ignore]' 2 }
 

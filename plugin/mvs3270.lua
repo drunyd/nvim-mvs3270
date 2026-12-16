@@ -155,6 +155,14 @@ vim.api.nvim_create_user_command("MvsRestore", function(opts)
   end)
 end, { nargs = "+", desc = "Restore a backup over a dataset (:MvsRestore <ds> [<backup>])" })
 
+vim.api.nvim_create_user_command("MvsHealthCheck", function()
+  ensure_setup().healthcheck_flow(false)
+end, { desc = "Prove the setup: config, session, transfers, backup (scratch datasets under USER.MVSCHK)" })
+
+vim.api.nvim_create_user_command("MvsHealthCheckVerbose", function()
+  ensure_setup().healthcheck_flow(true)
+end, { desc = "Health check, full tier: adds mirror round trip, conflict guard, VSAM, restore" })
+
 vim.api.nvim_create_user_command("MvsTasks", function()
   ensure_setup()
   require("mvs3270.tasks").open()

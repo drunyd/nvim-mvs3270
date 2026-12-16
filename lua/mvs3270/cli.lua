@@ -93,13 +93,17 @@ function M.run(args, opts, cb)
       local out = res.stdout or ""
       -- the streaming callback consumes stderr; keep what it saw so errors still say something
       local err = res.stderr or table.concat(stderr_seen)
-      if res.code ~= 0 then
+      -- Some commands finish their work and still exit non-zero (healthcheck: 7 when a check
+      -- failed, sync/put: 6/7). A caller that asks for ok_codes gets the decoded result plus
+      -- the code instead of an error.
+      local tolerated = opts.ok_codes and opts.ok_codes[res.code]
+      if res.code ~= 0 and not tolerated then
         finish_auto(res.code, err)
         return cb(nil, err ~= "" and err or ("mvs exited " .. tostring(res.code)), res.code)
       end
       if not want_json then
         finish_auto(0)
-        return cb(out, nil, 0)
+        return cb(out, nil, res.code)
       end
       local trimmed = out:gsub("^%s+", ""):gsub("%s+$", "")
       if trimmed == "" then
@@ -112,7 +116,7 @@ function M.run(args, opts, cb)
         return cb(nil, "cannot parse JSON: " .. trimmed:sub(1, 200), 1)
       end
       finish_auto(0)
-      cb(decoded, nil, 0)
+      cb(decoded, nil, res.code)
     end)
   end)
   if not ok then

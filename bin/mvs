@@ -8,6 +8,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 . "$HERE/lib/mirror.sh"
 . "$HERE/lib/import.sh"
 . "$HERE/lib/backup.sh"
+. "$HERE/lib/healthcheck.sh"
 
 PROG=${0##*/}
 _log_file_init "$@"
@@ -20,6 +21,11 @@ usage: $PROG [options] <command> [args]
 
 commands:
   health                  check host/emulator/logon, print a one-line status
+  healthcheck [--full] [--keep]
+                          prove the setup: config, session, TSO, transfers, mirror, backups
+                          (--full adds VSAM, restore, conflict guard). Creates and deletes
+                          scratch datasets under <USER>.MVSCHK; --keep leaves them. exit 7 on
+                          any failed check
   list [prefix]           list datasets under <prefix> (default: \$MVS_USER)
   members <ds>            list members of a partitioned dataset
   info <ds>               DCB attributes + volume of a dataset
@@ -442,6 +448,7 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       logoff_command) MVS_LOGOFF_COMMAND="$val" ;;
       logged_off_pattern) LOGGED_OFF_PAT="$val" ;;
       ready_pattern) MVS_READY_PATTERN="$val" ;;
+      vsam_volume) MVS_VSAM_VOLUME="$val" ;;
       logon_enter_limit) MVS_LOGON_ENTER_LIMIT="$val" ;;
       mirror_root) MVS_MIRROR="$val" ;;
       mirror_autosave) MVS_MIRROR_AUTOSAVE="$val" ;;
@@ -470,6 +477,7 @@ case "$CMD" in
   stage)    cmd_stage "${ARGS[@]}" ;;
   backup)   cmd_backup "${ARGS[@]}" ;;
   restore)  cmd_restore "${ARGS[@]}" ;;
+  healthcheck) cmd_healthcheck "${ARGS[@]}" ;;
   which)    [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_which "${ARGS[@]}" ;;
   put)      [ ${#ARGS[@]} -ge 1 ] || { usage; exit 2; }; cmd_put "${ARGS[@]}" ;;
   sync)     cmd_sync "${ARGS[@]}" ;;

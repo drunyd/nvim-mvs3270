@@ -167,6 +167,17 @@ copy exists, it is copied to the local cache first:
 ~/.cache/mvs3270/backups/<host>/<user>/<DS>_<MEMBER>_.<UTC-ts>.<sha12>
 ```
 
+### `healthcheck [--full] [--keep]`
+
+Proves the configured setup: local checks (config, password source, emulator, mirror,
+patterns, login script), the session (logon or attach, timing), TSO (`LISTC`, `LISTDS`), the
+carrier PDS, then transfers (PS/PDS create, put/get, rename), backups (IEBCOPY/IEBGENER), and in
+`--full` the mirror round trip, conflict guard, VSAM (DEFINE/backup/restore; skipped with the
+IDCAMS reason when the host refuses) and restore. Scratch objects live under `<USER>.MVSCHK`
+and are deleted unless `--keep`. JSON:
+`{"ok":N,"skipped":N,"failed":N,"seconds":N,"full":bool,"verdict":"…","checks":[{"state","id","detail"}]}`.
+Exit 0 when nothing failed, 7 otherwise.
+
 ### `backup` / `restore`
 
 `backup DS[@TARGET]… [--suffix S] [--list DS] [--plan] [--dry-run]` copies whole datasets on the

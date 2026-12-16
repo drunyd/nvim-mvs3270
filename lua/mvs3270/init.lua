@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.18.0"
+M.version = "0.19.0"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -932,6 +932,49 @@ M.backup_list = with_pass(function(ds, cb)
       cb({ names = res.host or {} }, nil, 0)
     end)
 end)
+
+-- ---------------------------------------------------------------- health check
+--- Prove the setup: `mvs healthcheck [--full] [--keep]`. Exits 7 when a check failed, but the
+--- report comes back anyway (ok_codes), so the caller can show it.
+M.healthcheck = with_pass(function(opts, cb)
+  if type(opts) == "function" then opts, cb = {}, opts end
+  opts = opts or {}
+  local args = { "healthcheck" }
+  if opts.full then table.insert(args, "--full") end
+  if opts.keep then table.insert(args, "--keep") end
+  cli.run(args, { json = true, ok_codes = { [7] = true } }, function(res, err, code)
+    if not res then return cb(nil, err, code) end
+    cb(res, nil, code)
+  end)
+end)
+
+--- :MvsHealthCheck (quick) / :MvsHealthCheckVerbose (full): run it and show the report.
+function M.healthcheck_flow(full)
+  M.healthcheck({ full = full }, function(res, err, code)
+    if not res then
+      return notify(("health check could not run: %s"):format(err or code), vim.log.levels.ERROR)
+    end
+    local lines = {}
+    table.insert(lines, ("MVS health check (%s) - scratch prefix %s.MVSCHK.*"):format(
+      full and "full" or "quick", (M.config.user or "user")))
+    table.insert(lines, "")
+    for _, c in ipairs(res.checks or {}) do
+      local mark = c.state == "ok" and "ok  " or (c.state == "fail" and "FAIL" or "skip")
+      table.insert(lines, ("  %-4s %-24s %s"):format(mark, c.id or "", c.detail or ""))
+    end
+    table.insert(lines, "")
+    table.insert(lines, ("  %d ok, %d skipped, %d failed in %ss - %s"):format(
+      res.ok or 0, res.skipped or 0, res.failed or 0, res.seconds or 0, res.verdict or ""))
+    local b = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+    vim.bo[b].filetype = "mvslog"
+    vim.bo[b].modifiable = false
+    vim.api.nvim_open_win(b, true, { split = "below", height = math.min(#lines, 26) })
+    local summary = ("health check: %d ok, %d skipped, %d failed - %s"):format(
+      res.ok or 0, res.skipped or 0, res.failed or 0, res.verdict or "")
+    notify(summary, (res.failed or 0) > 0 and vim.log.levels.ERROR or vim.log.levels.INFO)
+  end)
+end
 
 --- Put a backup back. opts: { from = <backup>, name = <target>, replace = bool }
 M.restore = with_pass(function(ds, opts, cb)

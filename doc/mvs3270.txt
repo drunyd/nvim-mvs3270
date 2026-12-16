@@ -70,6 +70,12 @@ COMMANDS                                                   *mvs3270-commands*
 :MvsRestore <ds> [--from B] [--name T] [--replace]   (CLI: mvs restore)
                        put a backup back. VSAM: DELETE + DEFINE MODEL + REPRO; PO/PS: copy.
                        --replace is needed when the target exists; the backup is kept.
+:MvsHealthCheck        prove the setup end to end (quick): config, session, TSO command,
+                       PS/PDS transfers, backup of both, cleanup, logoff. Everything is
+                       created under <USER>.MVSCHK and removed at the end.
+:MvsHealthCheckVerbose full tier: adds zero-byte member, mirror round trip (export,
+                       status, stage --go, conflict guard, forget), VSAM define/backup/
+                       restore, PO restore. A "skip" is a host limit (e.g. no VSAM space).
 :MvsTasks              task log: the running command and its stage; x cancels safely.
                        It opens by itself for every command (without taking the cursor),
                        keeps the history, and can be turned off with tasks_open = false

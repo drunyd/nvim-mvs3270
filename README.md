@@ -817,6 +817,46 @@ Config keys: `backup_suffix = D%y%m%d`, `backup_job_card = "//MVSBKP JOB (ACCT),
 `B` in any dataset picker (`:MvsList`, `:MvsExport`, `a` in `:MvsStage`) opens the panel with
 those datasets already picked.
 
+## Proving the setup: `:MvsHealthCheck` / `:MvsHealthCheckVerbose`
+
+After writing `.mvs3270`, run **`:MvsHealthCheck`** (quick) or **`:MvsHealthCheckVerbose`**
+(full). It works through every layer in order and reports `ok` / `skip` / `FAIL` per check,
+with a verdict line — so "can I work on this host?" has an answer in about 20–30 seconds.
+
+Everything it creates lives under `<USER>.MVSCHK` and is **deleted at the end**
+(`mvs healthcheck --keep` leaves it for inspection). A `skip` is a host or policy limit (no VSAM
+space, no console) — not a failure of the tool. Exit code 7 when a check failed.
+
+| what | quick | full |
+|---|---|---|
+| config file, password source, emulator binary, mirror root + manifest, `ready_pattern`, `backup_suffix`, login-script syntax | ✔ | ✔ |
+| session: connect (TLS), emulator script port, logon → READY (timed), or attach to an existing session when `mode = attach` | ✔ | ✔ |
+| TSO command works (`LISTC LEVEL(<user>)` = authorization), `mask` from the config matches something, `LISTDS` attributes | ✔ | ✔ |
+| carrier PDS usable (`PO/FB/80`), Hercules console (when enabled) | ✔ | ✔ |
+| create a PS, put + get round trip (sha/byte compare) | ✔ | ✔ |
+| create a PDS, member upload + download, `RENAME` | ✔ | ✔ |
+| backup of the PDS (IEBCOPY) and of the PS (IEBGENER) | ✔ | ✔ |
+| zero-byte member round trip | | ✔ |
+| mirror round trip in a temp mirror: `export --select`, `status` clean, local edit → `stage --go` → host updated, stale `put` refused (exit 6), `--force` accepted, `forget` | | ✔ |
+| VSAM: can the host `DEFINE CLUSTER` here (tries the carrier's volume; `IDC3025I`/`IDC3033I` → **skip** with the IDCAMS message), then VSAM backup + restore, and PO restore | | ✔ |
+| cleanup of everything under `USER.MVSCHK.*`, logoff verified (host log `IEF126I` or the logon screen) | ✔ | ✔ |
+
+From the shell:
+
+```sh
+mvs healthcheck                 # quick
+mvs healthcheck --full          # everything above
+mvs healthcheck --keep          # leave <USER>.MVSCHK.* for inspection
+mvs --json healthcheck --full   # {"ok":…,"skipped":…,"failed":…,"verdict":…,"checks":[…]}
+```
+
+Notes: with `mode = attach` the whole run goes against the borrowed session (no logon, no
+logoff check, the session is left logged on). The scratch VSAM volume can be named with
+`vsam_volume = TSO001` in `.mvs3270` (or `MVS_VSAM_VOLUME`); without it the carrier's volume is
+tried and then plain `DEFINE` (SMS hosts allocate it themselves). Paging of a multi-screen TSO
+command is not exercised — the commands the tool runs return in one screen or the pager walked
+them; it is not a check of its own.
+
 ## Seeing what is running: `:MvsTasks`
 
 Every command shows a task log in a split at the bottom while it runs — `:MvsList`, `:MvsEdit`,
@@ -896,6 +936,7 @@ is the authoritative answer and it never goes stale; the table below is just ori
 | `:MvsForget [file\|id]` | drop a file/dataset from the mirror (local only, remembered) |
 | `:MvsStage` | stage panel: the plan from your folder, `r` checks the host, one `<CR>` to push |
 | `:MvsBackup [ds…]` | host-side copies of whole datasets (IEBCOPY/IEBGENER/IDCAMS); `l` history, `R` restore |
+| `:MvsHealthCheck` / `:MvsHealthCheckVerbose` | prove the setup end to end (scratch under `USER.MVSCHK`, cleaned up) |
 | `:MvsTasks` | task log: what is running, at which stage; `x` cancels safely |
 | `:MvsConfig` | effective configuration, mirror root, and the commands this build has |
 | `:MvsReload` | re-read `.mvs3270` |
