@@ -59,6 +59,16 @@ nvim --headless --clean -u NONE -c "set rtp+=$HERE" \
      -c "lua dofile('$HERE/test/stage_panel.lua')" -c 'qa!' || fail=1
 
 echo
+echo "== PowerShell upload wait (a held file is a note, not a failure)"
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -File "$HERE/test/tput-ps.ps1" || fail=1
+elif [ -x /tmp/pwsh/pwsh ]; then
+  /tmp/pwsh/pwsh -NoProfile -File "$HERE/test/tput-ps.ps1" || fail=1
+else
+  echo "  (skipped: pwsh not found)"
+fi
+
+echo
 echo "== PowerShell backup (fake host)"
 if command -v pwsh >/dev/null 2>&1; then
   pwsh -NoProfile -File "$HERE/test/backup-ps.ps1" || fail=1

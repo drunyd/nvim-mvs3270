@@ -192,7 +192,11 @@ function Invoke-Action([string]$action) {
     try {
         $client.Connect('127.0.0.1', $script:S.ScriptPort)
         $stream = $client.GetStream()
-        $stream.ReadTimeout = 300000   # a large member on a slow link
+        # A transfer needs minutes (a large member on a slow link); anything else - ascii,
+        # Clear, PF(n), Enter - must fail in seconds, not after five minutes of hanging.
+        if ($action -match '^\s*Transfer\(') { $stream.ReadTimeout = 300000 }
+        elseif ($action -match '^\s*Wait\(') { $stream.ReadTimeout = 45000 }   # Wait(30,Unlock)
+        else { $stream.ReadTimeout = 15000 }
         $bytes = [Text.Encoding]::UTF8.GetBytes($action + "`n")
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
@@ -310,21 +314,27 @@ function Connect-ExistingSession {
     }
     Write-Progress2 'session' ('attach to script port {0}' -f $script:S.Attach)
     $script:S.ScriptPort = $script:S.Attach
-    # Wait briefly for the script port to answer and return a screen (same as the bash
-    # session_start attach branch). Never start, log on to, log off, or quit this emulator.
-    $deadline = (Get-Date).AddSeconds(2)
+    # Wait up to 8 s (bash waits 80 x 0.1 s) for the script port to answer. An *empty* screen
+    # is still an answer: a blank 3270 screen is legal (e.g. after LOGOFF), and "is it
+    # running with -scriptport?" would be the wrong thing to say about it - finding READY is
+    # Start-Logon's job, with its own message. Never start, log on to, log off, or quit this
+    # emulator.
+    $deadline = (Get-Date).AddSeconds(8)
+    $answered = $false
     while ((Get-Date) -lt $deadline) {
         try {
-            $screen = Get-Screen
-            if (($screen -replace '[\s]', '').Length -gt 0) {
-                $script:S.Attached = $true
-                return
-            }
+            $null = Get-Screen
+            $answered = $true
+            break
         } catch { }
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds 100
     }
-    $script:S.ScriptPort = 0
-    throw (New-MvsError ("cannot talk to the emulator's script port {0} (is it running with -scriptport?)" -f $script:S.Attach) 4)
+    if (-not $answered) {
+        $script:S.ScriptPort = 0
+        throw (New-MvsError ("cannot talk to the emulator's script port {0} (is it running with -scriptport?)" -f $script:S.Attach) 4)
+    }
+    $script:S.Attached = $true
+    return
 }
 
 function Start-Session {
@@ -344,7 +354,9 @@ function Stop-Session {
     }
     $script:S.ScriptPort = 0
     $script:S.Started = $false
-    Write-Progress2 'logoff' $script:S.User
+    # an attached session is left logged on (Stop-Logon only returns it to READY): saying
+    # "logoff" here would be a lie in the task log
+    if (-not $script:S.Attached) { Write-Progress2 'logoff' $script:S.User }
     $script:S.LoggedOn = $false
 }
 
@@ -544,15 +556,36 @@ function Start-Logon {
         }
     }
 
+    # Borrowed session: it is already logged on, all that is missing is a READY prompt. Same
+    # walk as the bash attach branch - PF(3) out of a menu, then Clear+Enter (a "***" welcome
+    # screen becomes READY that way). PF(3) alone is not enough, and on a menu it means
+    # LOGOFF, which is how a borrowed session used to end up logged off.
+    if ($script:S.Attached) {
+        $i = 0
+        while ($i -lt 3 -and -not ((Get-Screen) -match $script:S.ReadyPattern)) {
+            [void](Invoke-Action 'PF(3)')
+            Start-Sleep -Milliseconds 300
+            $i++
+        }
+        if (-not ((Get-Screen) -match $script:S.ReadyPattern)) { Enter-Ready }
+        if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
+            $script:S.LastError = 'attached session is not at TSO READY - log on (and reach READY) in that emulator first'
+            throw (New-MvsError $script:S.LastError 4)
+        }
+        $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
+        $script:S.LoggedOn = $true
+        return
+    }
+
     $script:S.LoginTime = (Get-Date).ToString('HH.mm.ss')
     Write-Progress2 'logon' $script:S.User
     if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
         [void](Invoke-Action 'PF(3)')
-        [void](Wait-Pattern 'READY' 5000)
+        [void](Wait-Pattern $script:S.ReadyPattern 5000)
     }
     if (-not ((Get-Screen) -match $script:S.ReadyPattern)) {
         [void](Invoke-Action 'PF(3)')
-        if (-not (Wait-Pattern 'READY' 5000)) {
+        if (-not (Wait-Pattern $script:S.ReadyPattern 5000)) {
             $script:S.LastError = ("did not reach TSO READY (ready_pattern='{0}')" -f $script:S.ReadyPattern)
             $script:S.LoggedOn = $true
             throw (New-MvsError $script:S.LastError 4)
@@ -1094,9 +1127,12 @@ function Transfer-Put([string]$spec, [string]$localFile) {
         }
     }
     Wait-TransferUnlock
-    # the emulator may still be flushing; do not hand a half-written or locked file to the caller
-    if (-not (Wait-FileReady $localFile)) {
-        throw ("transfer failed: the emulator is still holding {0}" -f $localFile)
+    # The upload has already been accepted by the host. Waiting for the local file to be free
+    # is good manners (the next step may rewrite it) but a failure here is NOT a failed
+    # transfer: an indexer, a virus scanner or an editor holding the file would otherwise turn
+    # a successful put into "transfer failed" after 15 s.
+    if (-not (Wait-FileReady $localFile 5000)) {
+        Add-Log ('note: {0} is still open in another process after the upload (not an error)' -f $localFile)
     }
 }
 

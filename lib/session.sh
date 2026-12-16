@@ -228,14 +228,23 @@ LOGGED_OFF_PAT=${MVS_LOGGED_OFF_PATTERN:-'Logon ===>|CREDITS|ENTER USERID|IKJ567
 # ---------------------------------------------------------------- emulator
 session_start() {
   if [ -n "$MVS_ATTACH" ]; then
+    # `mode = attach` without attach_port arrives here as 0: say what is missing instead of
+    # trying to talk to port 0
+    case "$MVS_ATTACH" in
+      ''|0|*[!0-9]*)
+        echo "attach mode needs a port: set attach_port in .mvs3270 or pass --attach PORT" >&2
+        return 4 ;;
+    esac
     _progress session "attach to script port $MVS_ATTACH"
     _mvs_port=$MVS_ATTACH
     export X3270PORT=$_mvs_port
     _mvs_attached=1
-    local i=0
-    while [ $i -lt 40 ]; do
-      [ -n "$(scrn 2>/dev/null | tr -d ' \n')" ] && { _mvs_started=1; return 0; }
-      sleep 0.05; i=$((i + 1))
+    # 8 s for the script port to answer (same as the PowerShell side). A blank screen is
+    # still an answer: a blank 3270 is legal, and READY is mvs_login's business.
+    local i=0 out
+    while [ $i -lt 80 ]; do
+      if out=$(scrn 2>/dev/null); then _mvs_started=1; return 0; fi
+      sleep 0.1; i=$((i + 1))
     done
     echo "cannot talk to the emulator's script port $MVS_ATTACH (is it running with -scriptport?)" >&2
     return 4

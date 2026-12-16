@@ -427,7 +427,7 @@ if [ -n "${CONFIG_FILE:-}" ]; then
       pass_env) eval "MVS_PASS=\${$val:-}" ;;
       pass_cmd) MVS_PASS=$(sh -c "$val" 2>/dev/null | head -1) ;;
       model) MVS_MODEL="$val" ;;
-      mode) [ "$val" = attach ] && MVS_ATTACH="${MVS_ATTACH:-0}" ;;
+      mode) [ "$val" = attach ] && MVS_ATTACH="${MVS_ATTACH:-0}" ;;   # attach_port fills it in
       attach_port) MVS_ATTACH="$val" ;;
       mask) MVS_MASK="$val" ;;
       logon_route) MVS_LOGON_ROUTE="$val" ;;
