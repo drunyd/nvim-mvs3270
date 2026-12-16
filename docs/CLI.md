@@ -440,14 +440,16 @@ screen poll with a cap. Fixed `sleep`s are the difference between 14–23 s and 
 ## 4.9 Hash convention
 
 Every hash in this interface (manifest, `hash`, `--expect-hash`, the plugin's conflict guard)
-is the **sha256 of the LF-normalised content**: CRLF and lone CR are converted to LF before
-hashing, and nothing else is changed.
+is the **sha256 of the canonical text**: CRLF and lone CR are converted to LF, **trailing
+spaces are dropped from every line**, and the content ends with a trailing LF.
 
 That is why the two implementations agree although the bash side sees LF files only: s3270 on
 Windows can write CRLF into the downloaded file, and an editor may write it back, but the
-upload itself strips CR (`Cr=remove`), so the host content is identical. Hashing raw bytes on
-one platform and normalised bytes on the other turned a good two-phase write into
-"uploaded copy does not match" (v0.7.2).
+upload itself strips CR (`Cr=remove`), so the host content is identical. Trailing blanks are
+also not significant on MVS fixed-length records: IND$FILE GET drops the blank padding, so a
+local line ending in spaces would otherwise verify differently right after upload. Hashing raw
+bytes on one platform and normalised bytes on the other turned a good two-phase write into
+"uploaded copy does not match" (v0.7.2); the same happened with trailing spaces (v0.19.2).
 
 ## 4.10 Progress events and cancellation
 

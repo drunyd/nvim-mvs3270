@@ -172,15 +172,17 @@ code that runs on Linux.
 
 `s3270.exe` may write **CRLF** into a downloaded file, and Neovim then saves it as `dos`
 fileformat. Nothing breaks: uploads strip CR (`Cr=remove`), and hashes are computed over the
-LF-normalised content on both sides (`docs/CLI.md` §4.9). If an older checkout wrote CRLF
-hashes into a manifest, `mvs export` once refreshes them - files whose content did not change
-are reported as "same" and not re-downloaded.
+canonical text (LF, trailing spaces dropped, trailing LF) on both sides (`docs/CLI.md` §4.9).
+If an older checkout wrote CRLF or trailing-blank hashes into a manifest, `mvs export` once
+refreshes them - files whose content did not change are reported as "same" and not
+re-downloaded.
 
 ## 6. Windows-specific notes
 
-- **Line endings.** `mvs.ps1` normalises everything to LF before hashing or uploading (IND$FILE can
-  hand back CRLF), and writes `read` output as raw LF bytes, so the sha256 values match the plugin's
-  `vim.fn.sha256(...)` and the bash CLI byte for byte.
+- **Line endings.** `mvs.ps1` normalises everything to LF and drops trailing spaces before hashing
+  or uploading (IND$FILE can hand back CRLF, and MVS fixed records drop trailing blanks), and writes
+  `read` output as raw LF bytes, so the sha256 values match the plugin's `vim.fn.sha256(...)` and
+  the bash CLI byte for byte.
 - **Where state lives.** `%LOCALAPPDATA%\mvs3270\last.log` (diagnostics, rotated to `last.log.prev`)
   and `%LOCALAPPDATA%\mvs3270\backups\<host>\<user>\…` (a copy of every member before it is
   overwritten). Override with `MVS_CACHE`.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.2
+
+- fix: uploading a member whose lines have trailing spaces failed two-phase verify
+  ("uploaded copy does not match") because MVS fixed records are blank-padded and IND$FILE
+  GET drops trailing blanks. The hash convention is now the sha256 of the canonical text:
+  CRLF/lone CR normalised to LF, trailing spaces dropped per line, trailing LF. Updated in
+  the PowerShell and bash CLIs and the plugin's buffer hash.
+- fix: a member line longer than the PDS LRECL is rejected before upload with the line
+  number, length and LRECL (MVS silently truncates longer records).
+
 ## 0.19.1
 
 - fix: `mvs.ps1 --json healthcheck --full` emitted check lines / a plain-text report instead

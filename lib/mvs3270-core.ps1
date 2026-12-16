@@ -686,6 +686,34 @@ function Test-HostObjectExists([string]$spec) {
     return (@(Get-MemberNames $out) -contains $mem)
 }
 
+# Canonical text form used for hashing and uploads: CRLF/lone CR become LF, trailing blanks
+# are dropped (MVS fixed records are blank-padded and IND$FILE's GET drops them), and the
+# content ends with LF. Without this a local member with trailing spaces uploaded fine but
+# the verify download hashed differently ("uploaded copy does not match").
+function Get-CanonicalText([string]$text) {
+    $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+    $text = [regex]::Replace($text, '(?m) +$', '')
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    return $text
+}
+
+# The LRECL of the target dataset, or 0 when it could not be read (for example a dataset
+# that does not exist yet). MVS truncates records longer than LRECL on IND$FILE upload.
+function Get-HostDatasetLrecl([string]$spec) {
+    $ds = $spec
+    if ($spec -match '^(.+)\((.+)\)$') { $ds = $Matches[1] }
+    $out = ''
+    try { $out = Invoke-TsoCommand ("LISTDS '{0}'" -f $ds) } catch { return 0 }
+    if (-not $out -or $out -match 'NOT FOUND|NOT CATALOGED|IKJ56') { return 0 }
+    $lines = $out -split "`n"
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '--RECFM-LRECL-BLKSIZE-DSORG' -and $i + 1 -lt $lines.Count) {
+            if ($lines[$i + 1] -match '^\s*[A-Z0-9]+\s+([0-9]+)') { return [int]$Matches[1] }
+        }
+    }
+    return 0
+}
+
 function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bool]$force, [bool]$twoPhase) {
     if (Test-BinaryContent $file) {
         throw (New-MvsError ("refusing to upload {0}: the local file is not text (binary members are not supported)" -f $spec) 5)
@@ -698,6 +726,21 @@ function Send-FileGuarded([string]$spec, [string]$file, [string]$expectHash, [bo
 
     try {
         Start-Logon
+
+        # MVS silently truncates records longer than the dataset LRECL, which used to show up
+        # as an opaque hash mismatch after the temp member was already uploaded.
+        if ($twoPhase -and $spec -match '^(.+)\((.+)\)$') {
+            $lrecl = Get-HostDatasetLrecl $spec
+            if ($lrecl -gt 0) {
+                $lines = [Text.Encoding]::GetEncoding(28591).GetString((Read-AllBytes $normalized)) -split "`n"
+                for ($i = 0; $i -lt $lines.Count; $i++) {
+                    if ($lines[$i].Length -gt $lrecl) {
+                        throw (New-MvsError ("{0}: line {1} is {2} characters - dataset LRECL is {3}; MVS would truncate it" -f `
+                            $spec, ($i + 1), $lines[$i].Length, $lrecl) 5)
+                    }
+                }
+            }
+        }
 
         # conflict guard. A brand-new local file has no expected hash: ask the catalog
         # whether the host object exists before trying to fetch it, so a new member does not
@@ -809,7 +852,7 @@ function Require-Password {
 function Get-NormalizedText([string]$path) {
     $bytes = Read-AllBytes $path
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)   # latin1: byte-preserving
-    return ($text -replace "`r`n", "`n" -replace "`r", "`n")
+    return (Get-CanonicalText $text)
 }
 
 function Write-TextFileLf([string]$path, [string]$text) {
@@ -1177,19 +1220,13 @@ function Get-RemoteHash([string]$spec) {
     } finally { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
 }
 
-# The hash convention is the sha256 of the LF-normalised content - the same thing the
-# bash side hashes (its files are LF) and the plugin computes for a buffer. s3270.exe on
-# Windows can hand us CRLF and an editor can write it back, so hashing raw bytes made a
-# perfectly good two-phase write fail its own verify ("uploaded copy does not match").
+# The hash convention is the sha256 of the canonical text (LF-normalised, trailing spaces
+# dropped, trailing LF) - the same thing the bash side and the plugin compute. s3270.exe on
+# Windows can hand us CRLF, and MVS fixed records blank-pad / IND$FILE GET drops trailing
+# blanks, so hashing raw bytes made a perfectly good upload fail its own verify.
 function Get-LocalHash([string]$path) {
-    $bytes = Read-AllBytes $path
-    $hasCr = $false
-    foreach ($b in $bytes) { if ($b -eq 13) { $hasCr = $true; break } }
-    if ($hasCr) {
-        $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-        $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
-        $bytes = [Text.Encoding]::GetEncoding(28591).GetBytes($text)
-    }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString((Read-AllBytes $path))
+    $bytes = [Text.Encoding]::GetEncoding(28591).GetBytes((Get-CanonicalText $text))
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }

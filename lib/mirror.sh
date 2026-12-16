@@ -93,7 +93,17 @@ _mf_num() { # _mf_num <json-line> <key>  -> number value
   printf '%s' "$1" | sed -n 's/.*"'"$2"'": *\([0-9][0-9]*\).*/\1/p'
 }
 
-_sha() { [ -f "$1" ] && sha256sum "$1" | awk '{print $1}' || echo "-"; }
+# Canonical text hash: CRLF/lone CR -> LF, trailing blanks dropped, trailing LF. Same value
+# on the bash side, the PowerShell side and in the plugin. MVS fixed records are blank-padded
+# and IND$FILE's GET drops trailing blanks, so raw-byte hashes failed two-phase verify.
+_sha() {
+  [ -f "$1" ] || { echo "-"; return 0; }
+  if [ ! -s "$1" ]; then
+    printf '\n' | sha256sum | awk '{print $1}'
+    return 0
+  fi
+  awk '{ sub(/\r$/, ""); sub(/ +$/, ""); print }' "$1" | sha256sum | awk '{print $1}'
+}
 
 # ------------------------------------------------------------------ manifest I/O
 mirror_manifest_exists() { [ -s "$MVS_MANIFEST" ]; }
@@ -454,6 +464,13 @@ _mirror_remote_exists() { # <spec>; 0 exists, 1 absent, 2 unknown
   return 0
 }
 
+_mirror_lrecl() { # <ds> -> LRECL, or 0 when it cannot be read
+  local ds="$1"
+  mvs_tso "LISTDS '$ds'" >/dev/null 2>&1 || { echo 0; return 0; }
+  grep -qiE 'NOT FOUND|NOT CATALOGED|IKJ56' "$MVS_OUT" && { echo 0; return 0; }
+  awk '/--RECFM-LRECL-BLKSIZE-DSORG/{getline; print; exit}' "$MVS_OUT" | awk '{ print $2 + 0 }'
+}
+
 # ------------------------------------------------------------------ upload one file
 # Extracted from `cmd_write` so single-file writes and bulk sync share one code path.
 PUT_MODE=""
@@ -465,7 +482,7 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
     echo "refusing to upload $spec: the local file is not text (binary members are not supported)" >&2
     return 5
   fi
-  local lsha; lsha=$(sha256sum "$file" | awk '{print $1}')
+  local lsha; lsha=$(_sha "$file")
   local tmp; tmp=$(mktemp)
   local has_remote=0
 
@@ -486,7 +503,7 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
       return 5
     fi
     has_remote=1
-    local rsha; rsha=$(sha256sum "$tmp" | awk '{print $1}')
+    local rsha; rsha=$(_sha "$tmp")
     _log_add "remote hash $spec: $rsha"
     if [ -n "$expect" ] && [ "$expect" != "-" ] && [ "$expect" != "$rsha" ] && [ "$force" = 0 ]; then
       rm -f "$tmp"
@@ -520,6 +537,17 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
   # is first rotated to a backup member, then the verified upload is renamed in.
   local ds="${spec%%(*}"
   if [ "$two_phase" = 1 ] && [ "$ds" != "$spec" ]; then
+    local lrecl; lrecl=$(_mirror_lrecl "$ds")
+    if [ "${lrecl:-0}" -gt 0 ] 2>/dev/null; then
+      local badline
+      badline=$(awk -v n="$lrecl" '{ sub(/\r$/, ""); if (length($0) > n) { print NR ":" length($0); exit } }' "$file")
+      if [ -n "$badline" ]; then
+        local bl="${badline%%:*}" ll="${badline##*:}"
+        mvs_diag "upload refused for $spec: line $bl is $ll characters, dataset LRECL is $lrecl"
+        echo "$spec: line $bl is $ll characters - dataset LRECL is $lrecl; MVS would truncate it" >&2
+        return 5
+      fi
+    fi
     PUT_MODE="two-phase"
     local nanosec tmpmem bakmem target back ok
     nanosec=$(date +%N)
@@ -536,7 +564,7 @@ mirror_put_one() { # <spec> <file> <expect-hash|""> <force 0|1> <two-phase 0|1>
 
     back=$(mktemp); ok=1
     if xfer_get "$(norm_ds "$target")" "$back" 2>/dev/null && [ -s "$back" ]; then
-      [ "$(sha256sum "$back" | awk '{print $1}')" = "$lsha" ] || ok=0
+      [ "$(_sha "$back")" = "$lsha" ] || ok=0
     else
       ok=0
     fi
@@ -852,8 +880,8 @@ cmd_export() {
           continue
         fi
         mdone=$((mdone + 1))
-        sha=$(sha256sum "$tmp" | awk '{print $1}')
-        if [ -f "$local" ] && [ "$(sha256sum "$local" | awk '{print $1}')" = "$sha" ] && [ "$force" = 0 ]; then
+        sha=$(_sha "$tmp")
+        if [ -f "$local" ] && [ "$(_sha "$local")" = "$sha" ] && [ "$force" = 0 ]; then
           rm -f "$tmp"; same=$((same+1)); _log "same $id"
         else
           if [ -f "$local" ]; then
@@ -894,8 +922,8 @@ cmd_export() {
         skipped=$((skipped+1)); _log "skip $id: binary content"
         continue
       fi
-      sha=$(sha256sum "$tmp" | awk '{print $1}')
-      if [ -f "$local" ] && [ "$(sha256sum "$local" | awk '{print $1}')" = "$sha" ] && [ "$force" = 0 ]; then
+      sha=$(_sha "$tmp")
+      if [ -f "$local" ] && [ "$(_sha "$local")" = "$sha" ] && [ "$force" = 0 ]; then
         rm -f "$tmp"; same=$((same+1)); _log "same $id"
       else
         if [ -f "$local" ]; then

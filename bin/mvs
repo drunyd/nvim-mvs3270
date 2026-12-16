@@ -295,7 +295,7 @@ cmd_hash() { # remote content hash, so a client can detect drift
     exit 5
   fi
   local sha bytes
-  sha=$(sha256sum "$tmp" | awk '{print $1}')
+  sha=$(_sha "$tmp")
   bytes=$(wc -c < "$tmp")
   rm -f "$tmp"
   if [ "$JSON" = 1 ]; then

@@ -16,7 +16,7 @@ local M = {}
 
 -- Bumped with every release tag; shown by :MvsConfig and :MvsHealth. There was no way to
 -- tell an old checkout apart from a broken install ("E492: not an editor command").
-M.version = "0.19.1"
+M.version = "0.19.2"
 
 -- flat, effective configuration (see lua/mvs3270/config.lua for the defaults)
 M.config = vim.deepcopy(config.defaults)
@@ -290,10 +290,14 @@ M.info = with_pass(function(ds, cb)
   cli.run({ "info", ds }, {}, cb)
 end)
 
---- sha256 of a buffer's content, identical to sha256sum of the downloaded file
---- (lines joined by LF, trailing LF).
+--- sha256 of a buffer's canonical content, identical to the CLI's hash of the file
+--- (lines joined by LF, trailing spaces dropped, trailing LF).
 function M.hash(lines)
-  return vim.fn.sha256(table.concat(lines, "\n") .. "\n")
+  local norm = {}
+  for i, line in ipairs(lines) do
+    norm[i] = (line:gsub(" +$", ""))
+  end
+  return vim.fn.sha256(table.concat(norm, "\n") .. "\n")
 end
 
 M.read = with_pass(function(spec, cb)
